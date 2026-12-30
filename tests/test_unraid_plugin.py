@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-VERSION = "1.3.1-unraid.1-beta.9"
+VERSION = "1.3.1-unraid.1-beta.10"
 
 
 class ShellSyntaxTests(unittest.TestCase):

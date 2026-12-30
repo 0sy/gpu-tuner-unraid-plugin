@@ -48,9 +48,19 @@ $gpuTunerEscape = static function ($value) {
 #gpu-tuner-page .gpu-tuner-warning { padding: 10px 12px; margin: 10px 0; border: 1px solid #e0a800; background: rgba(224, 168, 0, 0.12); }
 #gpu-tuner-page .gpu-tuner-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
 #gpu-tuner-page .gpu-tuner-fields input { min-width: 260px; }
+#gpu-tuner-page .gpu-tuner-webui-row { margin: 6px 0 12px; }
+#gpu-tuner-page .gpu-tuner-webui-link { color: #2a78d6; font-size: 16px; font-weight: 600; text-decoration: none; }
+#gpu-tuner-page .gpu-tuner-webui-link:hover { color: #1f5fb0; text-decoration: underline; }
+@media (prefers-color-scheme: dark) {
+#gpu-tuner-page .gpu-tuner-webui-link { color: #3987e5; }
+#gpu-tuner-page .gpu-tuner-webui-link:hover { color: #6aa7ee; }
+}
 </style>
 
 <div class="title"><span class="left"><i class="fa fa-tachometer"></i> GPU Tuner</span></div>
+<div id="gpu-tuner-webui-link-row" class="gpu-tuner-webui-row" style="display:none">
+<a id="gpu-tuner-webui-link" class="gpu-tuner-webui-link" target="_blank" rel="noopener noreferrer"></a>
+</div>
 <p>
 GPU Tuner runs natively on Unraid: a root daemon manages NVIDIA power, fan and clock limits,
 and an unprivileged WebUI serves the password-protected page on the configured port.
@@ -68,9 +78,6 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 <button type="button" id="gpu-tuner-stop">Stop</button>
 <button type="button" id="gpu-tuner-restart">Restart</button>
 <span>Status: <strong id="gpu-tuner-status">checking...</strong></span>
-</div>
-<div class="gpu-tuner-actions">
-<a id="gpu-tuner-webui-link" target="_blank" rel="noopener noreferrer" style="display:none"></a>
 </div>
 <pre id="gpu-tuner-service-output" class="gpu-tuner-output"></pre>
 
@@ -147,6 +154,7 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 
     var statusEl = document.getElementById('gpu-tuner-status');
     var webuiLink = document.getElementById('gpu-tuner-webui-link');
+    var webuiLinkRow = document.getElementById('gpu-tuner-webui-link-row');
     var warningEl = document.getElementById('gpu-tuner-password-warning');
     var serviceOutput = document.getElementById('gpu-tuner-service-output');
     var logsEl = document.getElementById('gpu-tuner-logs');
@@ -198,11 +206,11 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
         if (/^https?:\/\//i.test(url)) {
             webuiLink.href = url;
             webuiLink.textContent = 'Open WebUI: ' + url;
-            webuiLink.style.display = '';
+            webuiLinkRow.style.display = '';
         } else {
             webuiLink.removeAttribute('href');
             webuiLink.textContent = '';
-            webuiLink.style.display = 'none';
+            webuiLinkRow.style.display = 'none';
         }
     }
 

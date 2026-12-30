@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
-<!ENTITY version "1.3.1-unraid.1-beta.9">
+<!ENTITY version "1.3.1-unraid.1-beta.10">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -19,6 +19,10 @@
 
 <CHANGES>
 <![CDATA[
+### 1.3.1-unraid.1-beta.10
+
+- Move the Open WebUI link to the top of the settings page, style it with GPU Tuner's graph blue, and increase its font size.
+
 ### 1.3.1-unraid.1-beta.9
 
 - Bind the WebUI to the host's LAN IP by default, and add a Listen IP (BIND_IP) setting for binding a different IP, 0.0.0.0, or 127.0.0.1.
@@ -55,7 +59,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.3.1-unraid.1-beta.9"
+VERSION="1.3.1-unraid.1-beta.10"
 ARCHIVE="/boot/config/plugins/gpu-tuner/source-${VERSION}.tar.gz"
 
 if [[ ! -f "$ARCHIVE" ]]; then

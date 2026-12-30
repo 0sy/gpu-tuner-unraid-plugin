@@ -1,6 +1,6 @@
 # Unraid plugin release candidate
 
-Candidate version: `1.3.1-unraid.1-beta.9`, based on upstream GPU Tuner 1.3.1.
+Candidate version: `1.3.1-unraid.1-beta.10`, based on upstream GPU Tuner 1.3.1.
 
 This is a separate native Unraid plugin project; the Docker container version remains in
 `0sy/gpu-tuner-unraid` for existing Community Applications users. The plugin installs code
@@ -24,8 +24,8 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
   default-route source; settings validation rejects unusable `LAN_IP` values.
 - The WebUI binds the host's detected LAN IP by default. `BIND_IP` lets users choose a
   different local IP, `0.0.0.0`, or `127.0.0.1`.
-- The settings page shows an Open WebUI link using the live listen IP and current port,
-  falling back to `PUBLIC_URL`.
+- The settings page shows a prominent Open WebUI link at the top using the live listen IP
+  and current port, falling back to `PUBLIC_URL`.
 - The native plugin runs directly on the host network; no Docker bridge network or port
   publishing is involved.
 - `plugin/scripts/remove.sh`: removes installed files and cached archives while keeping
@@ -49,7 +49,7 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
 ## Publication steps
 
 1. Push this repository (`0sy/gpu-tuner-unraid-plugin`) and its tagged release
-   `1.3.1-unraid.1-beta.9`.
+   `1.3.1-unraid.1-beta.10`.
 2. Verify the public plugin URL and icon with:
 
    ```bash
