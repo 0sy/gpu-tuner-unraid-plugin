@@ -35,7 +35,7 @@ start() {
     chmod 0711 /run/gpu-tuner 2>/dev/null || true
 
     echo "Starting GPU Tuner..."
-    nohup /usr/bin/python3 -I "$BIN" --data "$DATA" --config "$CFG" supervise \
+    nohup /usr/bin/python3 -I "$BIN" --data "$DATA" supervise --config "$CFG" \
         >>"$LOGFILE" 2>&1 </dev/null &
     local pid=$!
     echo "$pid" > "$PIDFILE"

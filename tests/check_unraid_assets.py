@@ -159,6 +159,15 @@ def check_page_and_scripts():
         '"$SRC/plugin/sbin/gpu-tuner-reset-password" "$RESET_HELPER"',
     ):
         require(required in install_script, f"install.sh missing {required!r}")
+    rc_script = (ROOT / "plugin/rc.d/rc.gpu-tuner").read_text()
+    require(
+        '--data "$DATA" supervise --config "$CFG"' in rc_script,
+        "rc.gpu-tuner must pass supervise options after the subcommand",
+    )
+    require(
+        '--config "$CFG" supervise' not in rc_script,
+        "rc.gpu-tuner passes --config before the supervise subcommand",
+    )
     remove_script = (ROOT / "plugin/scripts/remove.sh").read_text()
     for required in (
         'rm -rf "$LIB" "$EMHTTP"',

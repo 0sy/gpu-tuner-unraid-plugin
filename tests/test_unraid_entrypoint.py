@@ -287,6 +287,21 @@ class CLITests(unittest.TestCase):
             code, _, _ = self.run_cli("validate-url")
         self.assertEqual(code, 0)
 
+    def test_supervise_accepts_config_after_subcommand(self):
+        config = str(Path(self.temp.name) / "gpu-tuner.cfg")
+        socket_path = str(Path(self.temp.name) / "control.sock")
+        with patch("gpu_tuner.unraid_plugin.supervise", return_value=0) as supervise:
+            code, _, err = self.run_cli(
+                "supervise",
+                "--config", config,
+                "--lib", self.temp.name,
+                "--socket", socket_path,
+            )
+        self.assertEqual(code, 0, err)
+        supervise.assert_called_once_with(
+            self.data_dir, config, self.temp.name, socket_path, "nobody"
+        )
+
     def test_detect_ip_command(self):
         code, out, _ = self.run_cli("detect-ip")
         self.assertEqual(code, 0)
