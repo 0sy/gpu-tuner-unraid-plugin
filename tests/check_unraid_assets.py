@@ -95,10 +95,11 @@ def check_plg(data):
     require(len(archives) == 1, f"PLG must cache the archive at {archive_name}")
     archive = archives[0]
     require(
-        archive.get("URL")
+        (archive.findtext("URL") or "").strip()
         == "https://github.com/0sy/gpu-tuner-unraid-plugin/archive/refs/heads/main.tar.gz",
-        "PLG archive must come from the project's main branch tarball",
+        "PLG archive must use a URL child pointing at the project's main branch tarball",
     )
+    require(archive.get("URL") is None, "Unraid ignores a URL attribute on FILE; use <URL> child")
     require(archive.get("Run") is None, "Archive download FILE must not execute")
 
     inline_scripts = {}

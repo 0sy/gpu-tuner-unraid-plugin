@@ -31,8 +31,9 @@
 ]]>
 </CHANGES>
 
-<FILE Name="/boot/config/plugins/gpu-tuner/source-&version;.tar.gz"
-      URL="https://github.com/&github;/archive/refs/heads/main.tar.gz"/>
+<FILE Name="/boot/config/plugins/gpu-tuner/source-&version;.tar.gz">
+<URL>https://github.com/&github;/archive/refs/heads/main.tar.gz</URL>
+</FILE>
 
 <FILE Run="/bin/bash">
 <INLINE><![CDATA[
