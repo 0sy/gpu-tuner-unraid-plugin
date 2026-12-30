@@ -145,6 +145,9 @@ def parse_page_header(text):
 def check_page_and_scripts():
     install_script = (ROOT / "plugin/scripts/install.sh").read_text()
     for required in (
+        "check_container_conflict",
+        "ghcr.io/0sy/gpu-tuner-unraid",
+        "Back up the container appdata, stop and remove the container",
         'install -m 0644 "$SRC/icon.png" "$EMHTTP/icon.png"',
         'install -m 0644 "$SRC/icon.png" "$EMHTTP/gpu-tuner.png"',
         'SHUTDOWN="${ROOT}/etc/rc.d/rc.local_shutdown"',

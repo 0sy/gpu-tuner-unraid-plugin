@@ -76,6 +76,38 @@ class PluginInstallScriptTests(unittest.TestCase):
             timeout=60,
         )
 
+    def test_install_stops_when_docker_container_version_is_present(self):
+        fake_docker = Path(self.temp.name) / "docker"
+        fake_docker.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' 'gpu-tuner|ghcr.io/0sy/gpu-tuner-unraid:latest'\n"
+        )
+        fake_docker.chmod(0o755)
+        self.env["GPU_TUNER_DOCKER"] = str(fake_docker)
+
+        result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GPU Tuner Docker container is still installed", result.stderr)
+        self.assertIn("gpu-tuner (ghcr.io/0sy/gpu-tuner-unraid:latest)", result.stderr)
+        self.assertIn("stop and remove the container", result.stderr)
+        self.assertFalse(Path(self.root, "usr/local/lib/gpu-tuner").exists())
+        self.assertFalse(Path(self.root, "boot/config/plugins/gpu-tuner").exists())
+
+    def test_unrelated_docker_container_does_not_block_install(self):
+        fake_docker = Path(self.temp.name) / "docker"
+        fake_docker.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' 'other|nginx:latest'\n"
+        )
+        fake_docker.chmod(0o755)
+        self.env["GPU_TUNER_DOCKER"] = str(fake_docker)
+
+        result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(Path(self.root, "usr/local/lib/gpu-tuner/gpu-tuner").is_file())
+
     def test_install_layout_is_complete_and_idempotent(self):
         result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
         self.assertEqual(result.returncode, 0, result.stderr)

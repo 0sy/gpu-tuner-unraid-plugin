@@ -27,6 +27,7 @@
 - Run the root daemon and unprivileged WebUI under a supervisor that restores automatic fan control on shutdown.
 - Manage the service and WebUI password from the Unraid settings page; recover with `gpu-tuner-reset-password`.
 - Preserve password login, remembered sessions, Host/Origin validation and persistent state.
+- Stop installation with a warning when the GPU Tuner Docker container is still installed.
 ]]>
 </CHANGES>
 

@@ -19,6 +19,47 @@ if [[ ! -x /usr/bin/python3 ]]; then
     exit 1
 fi
 
+check_container_conflict() {
+    local docker_cli="${GPU_TUNER_DOCKER:-}"
+    if [[ -z "$docker_cli" ]]; then
+        # Unit tests use a fake root and must not inspect the host's Docker daemon.
+        [[ -n "$ROOT" ]] && return 0
+        if [[ -x /usr/bin/docker ]]; then
+            docker_cli=/usr/bin/docker
+        else
+            docker_cli="$(command -v docker 2>/dev/null || true)"
+        fi
+    fi
+    [[ -n "$docker_cli" && -x "$docker_cli" ]] || return 0
+
+    local rows line name image
+    rows="$("$docker_cli" ps -a --format '{{.Names}}|{{.Image}}' 2>/dev/null)" || return 0
+    local conflicts=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        name="${line%%|*}"
+        image="${line#*|}"
+        case "$image" in
+            ghcr.io/0sy/gpu-tuner-unraid|ghcr.io/0sy/gpu-tuner-unraid:*|ghcr.io/0sy/gpu-tuner-unraid@*)
+                conflicts+=("${name} (${image})")
+                ;;
+        esac
+    done <<< "$rows"
+
+    if ((${#conflicts[@]} > 0)); then
+        {
+            echo "gpu-tuner: the GPU Tuner Docker container is still installed:"
+            printf '  - %s\n' "${conflicts[@]}"
+            echo "The native plugin cannot be installed while the Docker container exists: both control the same GPUs and default to port 8765."
+            echo "Back up the container appdata, stop and remove the container, disable its autostart, then install the plugin again."
+        } >&2
+        return 1
+    fi
+    return 0
+}
+
+check_container_conflict
+
 rm -rf "$LIB"
 mkdir -p "$LIB" "$EMHTTP" "$DATA" "$(dirname "$RC")" "$(dirname "$RESET_HELPER")"
 

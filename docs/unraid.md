@@ -24,6 +24,11 @@ cards at a time. Controls in the WebUI change settings on your real GPUs.
 
 ## Installation
 
+The plugin installer checks for an existing GPU Tuner Docker container first. If one is present,
+installation stops with a warning because the container and native plugin control the same GPUs
+and default to port `8765`. Back up `/mnt/user/appdata/gpu-tuner`, stop and remove the container,
+disable its autostart, then install the plugin again.
+
 1. In Unraid, open **Plugins → Install Plugin**.
 2. Enter the plugin URL:
 
