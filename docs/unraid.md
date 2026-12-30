@@ -65,11 +65,12 @@ the end of `/var/log/gpu-tuner.log`.
 | --- | --- |
 | `PORT` | TCP port for the WebUI, 1024–65535. Default `8765`. |
 | `PUBLIC_URL` | Browser-facing URL, for example `http://192.168.1.10:8765` or `https://gpu-tuner.example.com` behind a reverse proxy. Leave blank for direct local-address access only. |
-| `LAN_IP` | Optional IPv4 address to allow in Host and Origin checks. Leave blank to detect the host's LAN address automatically. |
+| `LAN_IP` | Optional usable IPv4 address to allow in Host and Origin checks. Leave blank to detect the host's LAN address automatically. |
 
 Values are validated before `/boot/config/plugins/gpu-tuner/gpu-tuner.cfg` is saved. Invalid
-entries keep the previous value and are logged. Ports are canonicalized; `LAN_IP` must be an
-IPv4 address or blank; `PUBLIC_URL` must be a valid HTTP or HTTPS origin with no credentials,
+entries keep the previous value and are logged. Ports are canonicalized; `LAN_IP` must be a
+usable IPv4 address or blank (loopback, `0.0.0.0/8`, link-local, multicast and reserved
+addresses are rejected); `PUBLIC_URL` must be a valid HTTP or HTTPS origin with no credentials,
 path (other than `/`), query or fragment. **Default** restores the plugin defaults.
 
 **Apply** restarts the service only if it is already running. If the service is stopped, the
@@ -101,6 +102,12 @@ match one of:
 For direct access, set **WebUI URL** to the address used in your browser. If you change the
 port, update **WebUI URL** to match. Behind a reverse proxy, set **WebUI URL** to the public
 URL and point the proxy at the Unraid host and configured WebUI port.
+
+Automatic `LAN_IP` detection prefers the source address of the default IPv4 route, then global
+interface addresses and hostname lookups. It ignores unusable values such as `0.0.0.0/8`, which
+some Unraid hosts report for their hostname. If you still see an unexpected detected IP in
+`/var/log/gpu-tuner.log`, set **LAN IP** or **WebUI URL** explicitly in
+**Settings → GPU Tuner** and apply.
 
 HTTP and HTTPS URLs with IP addresses or DNS names are supported. Credentials, paths beyond
 `/`, queries and fragments are rejected. If `PUBLIC_URL` uses HTTPS, cookies for that public

@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-VERSION = "1.3.1-unraid.1-beta.7"
+VERSION = "1.3.1-unraid.1-beta.8"
 
 
 class ShellSyntaxTests(unittest.TestCase):
@@ -308,6 +308,32 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             self.assertIn(f"invalid {key}", log)
         self.assertNotIn("bad.example", log)
         self.assertNotIn("999.1.1.1", log)
+
+    def test_unsuitable_lan_ip_falls_back_to_previous(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        for value in (
+            "0.0.0.42",
+            "0.0.0.0",
+            "127.0.0.1",
+            "169.254.1.10",
+            "224.0.0.1",
+            "255.255.255.255",
+        ):
+            with self.subTest(value=value):
+                data, _ = self.run_include(
+                    {
+                        "PORT": "9000",
+                        "PUBLIC_URL": "https://good.example",
+                        "LAN_IP": value,
+                    },
+                    previous,
+                )
+                self.assertEqual(data["post"]["LAN_IP"], "10.0.0.5")
+                self.assertIn("invalid LAN_IP", self.log.read_text())
 
     def test_rejects_config_injection_and_strips_unknown_keys(self):
         previous = {

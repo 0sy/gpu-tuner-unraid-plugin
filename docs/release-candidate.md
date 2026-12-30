@@ -1,6 +1,6 @@
 # Unraid plugin release candidate
 
-Candidate version: `1.3.1-unraid.1-beta.7`, based on upstream GPU Tuner 1.3.1.
+Candidate version: `1.3.1-unraid.1-beta.8`, based on upstream GPU Tuner 1.3.1.
 
 This is a separate native Unraid plugin project; the Docker container version remains in
 `0sy/gpu-tuner-unraid` for existing Community Applications users. The plugin installs code
@@ -20,6 +20,8 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
   preserves persistent settings and state on flash and gives the unprivileged WebUI a
   writable runtime HOME under `/run/gpu-tuner/ui` because the FAT flash mount is not
   traversable by `nobody`.
+- LAN IP detection ignores unusable IPv4 addresses (including `0.0.0.0/8`) and prefers the
+  default-route source; settings validation rejects unusable `LAN_IP` values.
 - `plugin/scripts/remove.sh`: removes installed files and cached archives while keeping
   `/boot/config/plugins/gpu-tuner/` for a later reinstall.
 - `plugin/emhttp/plugins/gpu-tuner/GPUTuner.page`, `include/update.php`, `include/exec.php`,
@@ -41,7 +43,7 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
 ## Publication steps
 
 1. Push this repository (`0sy/gpu-tuner-unraid-plugin`) and its tagged release
-   `1.3.1-unraid.1-beta.7`.
+   `1.3.1-unraid.1-beta.8`.
 2. Verify the public plugin URL and icon with:
 
    ```bash

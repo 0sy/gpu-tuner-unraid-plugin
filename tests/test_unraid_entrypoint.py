@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gpu_tuner.password_auth import verify_password
@@ -266,7 +267,17 @@ class PluginSettingsTests(unittest.TestCase):
                     load_plugin_settings(str(self.cfg))
 
     def test_invalid_lan_ip_rejected(self):
-        for value in ("not-an-ip", "999.1.1.1", "2001:db8::1"):
+        for value in (
+            "not-an-ip",
+            "999.1.1.1",
+            "2001:db8::1",
+            "0.0.0.42",
+            "0.0.0.0",
+            "127.0.0.1",
+            "169.254.1.10",
+            "224.0.0.1",
+            "255.255.255.255",
+        ):
             with self.subTest(value=value):
                 self.cfg.write_text(f'PORT="8765"\nLAN_IP="{value}"\n')
                 with self.assertRaises(RuntimeError):
@@ -283,6 +294,73 @@ class PluginSettingsTests(unittest.TestCase):
 
     def test_detect_lan_ip_uses_configured_address(self):
         self.assertEqual(detect_lan_ip("192.168.1.50"), "192.168.1.50")
+
+    def test_detect_lan_ip_rejects_unusable_configured_address(self):
+        for value in ("0.0.0.42", "0.0.0.0", "127.0.0.1", "169.254.1.10", "224.0.0.1"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    detect_lan_ip(value)
+
+    def test_detect_lan_ip_ignores_unusable_and_prefers_route_source(self):
+        def fake_run(command, *args, **kwargs):
+            if command[:3] == ["ip", "-4", "route"]:
+                return SimpleNamespace(
+                    stdout="1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.0.8 uid 0\n"
+                )
+            if command[:3] == ["ip", "-4", "-o"]:
+                return SimpleNamespace(
+                    stdout="2: eth0    inet 172.17.0.1/16 scope global docker0\n"
+                )
+            if command[:1] == ["hostname"]:
+                return SimpleNamespace(stdout="0.0.0.42\n")
+            return SimpleNamespace(stdout="")
+
+        with patch(
+            "gpu_tuner.unraid_plugin.subprocess.run", side_effect=fake_run
+        ), patch(
+            "gpu_tuner.unraid_plugin.socket.getaddrinfo",
+            return_value=[(None, None, None, None, ("0.0.0.42", 0))],
+        ):
+            self.assertEqual(detect_lan_ip(), "10.0.0.8")
+
+    def test_detect_lan_ip_falls_back_to_global_interface_address(self):
+        def fake_run(command, *args, **kwargs):
+            if command[:3] == ["ip", "-4", "route"]:
+                return SimpleNamespace(stdout="")
+            if command[:3] == ["ip", "-4", "-o"]:
+                return SimpleNamespace(
+                    stdout=(
+                        "1: lo    inet 127.0.0.1/8 scope host lo\n"
+                        "2: eth0    inet 192.168.1.25/24 brd 192.168.1.255 scope global eth0\n"
+                    )
+                )
+            if command[:1] == ["hostname"]:
+                return SimpleNamespace(stdout="0.0.0.42\n")
+            return SimpleNamespace(stdout="")
+
+        with patch(
+            "gpu_tuner.unraid_plugin.subprocess.run", side_effect=fake_run
+        ), patch(
+            "gpu_tuner.unraid_plugin.socket.getaddrinfo",
+            return_value=[(None, None, None, None, ("0.0.0.42", 0))],
+        ):
+            self.assertEqual(detect_lan_ip(), "192.168.1.25")
+
+    def test_detect_lan_ip_returns_empty_when_only_unusable_addresses_exist(self):
+        def fake_run(command, *args, **kwargs):
+            if command[:1] == ["hostname"]:
+                return SimpleNamespace(
+                    stdout="0.0.0.42 127.0.0.1 169.254.1.10 224.0.0.1\n"
+                )
+            return SimpleNamespace(stdout="")
+
+        with patch(
+            "gpu_tuner.unraid_plugin.subprocess.run", side_effect=fake_run
+        ), patch(
+            "gpu_tuner.unraid_plugin.socket.getaddrinfo",
+            return_value=[(None, None, None, None, ("0.0.0.42", 0))],
+        ):
+            self.assertEqual(detect_lan_ip(), "")
 
 
 class PasswordTests(unittest.TestCase):

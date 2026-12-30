@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
-<!ENTITY version "1.3.1-unraid.1-beta.7">
+<!ENTITY version "1.3.1-unraid.1-beta.8">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -19,6 +19,11 @@
 
 <CHANGES>
 <![CDATA[
+### 1.3.1-unraid.1-beta.8
+
+- Ignore unusable IPv4 addresses (0.0.0.0/8, loopback, link-local, multicast, reserved) when detecting the LAN IP, and prefer the route source address.
+- Reject unusable LAN_IP values in the settings page instead of allowing a misleading Host/Origin entry.
+
 ### 1.3.1-unraid.1-beta.7
 
 - Run the unprivileged WebUI from a writable runtime HOME so FAT flash permissions cannot block it.
@@ -48,7 +53,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.3.1-unraid.1-beta.7"
+VERSION="1.3.1-unraid.1-beta.8"
 ARCHIVE="/boot/config/plugins/gpu-tuner/source-${VERSION}.tar.gz"
 
 if [[ ! -f "$ARCHIVE" ]]; then

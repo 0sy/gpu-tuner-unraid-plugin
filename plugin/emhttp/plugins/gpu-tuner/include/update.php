@@ -85,7 +85,24 @@ $gpuTunerCanonicalLanIp = static function ($value) {
         return null;
     }
     $canonical = inet_ntop($packed);
-    return is_string($canonical) ? $canonical : null;
+    if (!is_string($canonical)) {
+        return null;
+    }
+    $octets = array_map('intval', explode('.', $canonical));
+    if (count($octets) !== 4) {
+        return null;
+    }
+    // Reject addresses that can never be a browser-facing LAN address:
+    // 0.0.0.0/8, loopback, link-local, multicast and reserved/broadcast.
+    if (
+        $octets[0] === 0
+        || $octets[0] === 127
+        || ($octets[0] === 169 && $octets[1] === 254)
+        || $octets[0] >= 224
+    ) {
+        return null;
+    }
+    return $canonical;
 };
 
 $gpuTunerCanonicalPublicUrl = static function ($value) use ($gpuTunerHelper) {

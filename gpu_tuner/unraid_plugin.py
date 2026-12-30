@@ -453,10 +453,12 @@ def load_plugin_settings(path):
 
     lan_ip = parsed.get("LAN_IP", "").strip()
     if lan_ip:
-        try:
-            lan_ip = str(ipaddress.IPv4Address(lan_ip))
-        except ValueError:
-            raise RuntimeError(f"Invalid LAN_IP in {path}: must be an IPv4 address") from None
+        address = _usable_lan_ipv4(lan_ip)
+        if address is None:
+            raise RuntimeError(
+                f"Invalid LAN_IP in {path}: must be a usable IPv4 address"
+            ) from None
+        lan_ip = str(address)
     settings["LAN_IP"] = lan_ip
     return settings
 
@@ -532,11 +534,53 @@ def reset_password(data_dir, ui_user=DEFAULT_UI_USER):
 
 
 # ── networking ──────────────────────────────────────────────────────────────────────────────
+_UNUSABLE_IPV4_NETWORKS = (ipaddress.IPv4Network("0.0.0.0/8"),)
+
+
+def _usable_lan_ipv4(value):
+    """Return a parsed IPv4 address suitable for browser Host/Origin checks, or None."""
+    try:
+        address = ipaddress.IPv4Address(str(value).strip())
+    except ValueError:
+        return None
+    if (
+        address.is_loopback
+        or address.is_unspecified
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or any(address in network for network in _UNUSABLE_IPV4_NETWORKS)
+    ):
+        return None
+    return address
+
+
 def detect_lan_ip(configured=""):
     if configured:
-        return str(ipaddress.IPv4Address(configured))
+        address = _usable_lan_ipv4(configured)
+        if address is None:
+            raise ValueError("LAN_IP must be a usable IPv4 address")
+        return str(address)
 
     candidates = []
+    try:
+        output = subprocess.run(
+            ["ip", "-4", "route", "get", "1.1.1.1"],
+            capture_output=True, text=True, timeout=3, check=False,
+        ).stdout
+        match = re.search(r"\bsrc\s+(\d+\.\d+\.\d+\.\d+)", output)
+        if match:
+            candidates.append(match.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        output = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            capture_output=True, text=True, timeout=3, check=False,
+        ).stdout
+        candidates.extend(re.findall(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/", output))
+    except (OSError, subprocess.SubprocessError):
+        pass
     try:
         output = subprocess.run(
             ["hostname", "-i"], capture_output=True, text=True, timeout=3, check=False
@@ -551,23 +595,10 @@ def detect_lan_ip(configured=""):
             candidates.append(info[4][0])
     except OSError:
         pass
-    try:
-        output = subprocess.run(
-            ["ip", "-4", "route", "get", "1.1.1.1"],
-            capture_output=True, text=True, timeout=3, check=False,
-        ).stdout
-        match = re.search(r"\bsrc\s+(\d+\.\d+\.\d+\.\d+)", output)
-        if match:
-            candidates.append(match.group(1))
-    except (OSError, subprocess.SubprocessError):
-        pass
 
     for candidate in candidates:
-        try:
-            address = ipaddress.IPv4Address(candidate)
-        except ValueError:
-            continue
-        if not address.is_loopback and not address.is_unspecified:
+        address = _usable_lan_ipv4(candidate)
+        if address is not None:
             return str(address)
     return ""
 
