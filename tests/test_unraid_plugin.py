@@ -458,6 +458,12 @@ include {json.dumps(str(self.include))};
         self.assertEqual(status, 403)
         self.assertFalse(self.rc_log.exists())
 
+    def test_accepts_second_token_field_after_unraid_prepend_consumes_csrf_token(self):
+        status, payload = self.call({"action": "status", "gpu_tuner_csrf": "tok123"})
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["status"], "stopped")
+
     def test_status_start_stop_restart_use_fixed_rc_script(self):
         status, payload = self.call({"action": "status", "csrf_token": "tok123"})
         self.assertEqual(status, 200)

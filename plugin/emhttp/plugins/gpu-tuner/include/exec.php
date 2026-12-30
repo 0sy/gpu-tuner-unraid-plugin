@@ -103,7 +103,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 }
 
 $gpuTunerExpectedToken = gpu_tuner_exec_csrf_token($gpuTunerVarIni);
-$gpuTunerProvidedToken = $_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+$gpuTunerProvidedToken = $_POST['gpu_tuner_csrf'] ?? $_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
 if (
     !is_string($gpuTunerProvidedToken)
     || !is_string($gpuTunerExpectedToken)

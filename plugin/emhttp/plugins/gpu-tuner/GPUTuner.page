@@ -27,9 +27,13 @@ $gpuTunerPasswordSet = is_file(
 );
 
 $gpuTunerCsrf = '';
-$gpuTunerVarText = @file_get_contents($gpuTunerVarIni);
-if (is_string($gpuTunerVarText) && preg_match('/^\s*csrf_token\s*=\s*"([^"]*)"\s*$/m', $gpuTunerVarText, $match)) {
-    $gpuTunerCsrf = $match[1];
+if (isset($var) && is_array($var) && isset($var['csrf_token']) && is_string($var['csrf_token'])) {
+    $gpuTunerCsrf = $var['csrf_token'];
+} else {
+    $gpuTunerVarText = @file_get_contents($gpuTunerVarIni);
+    if (is_string($gpuTunerVarText) && preg_match('/^\s*csrf_token\s*=\s*"([^"]*)"\s*$/m', $gpuTunerVarText, $match)) {
+        $gpuTunerCsrf = $match[1];
+    }
 }
 
 $gpuTunerEscape = static function ($value) {
@@ -69,6 +73,7 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 
 <div class="title"><span class="left"><i class="fa fa-globe"></i> WebUI settings</span></div>
 <form id="gpu-tuner-settings-form" method="POST" action="/update.php" target="progressFrame">
+<input type="hidden" name="csrf_token" value="<?php echo $gpuTunerEscape($gpuTunerCsrf); ?>">
 <input type="hidden" name="#file" value="gpu-tuner/gpu-tuner.cfg">
 <input type="hidden" name="#include" value="/plugins/gpu-tuner/include/update.php">
 <input type="hidden" name="#command" value="/plugins/gpu-tuner/scripts/apply">
@@ -154,7 +159,9 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 
     function post(fields) {
         var body = new URLSearchParams();
+        // Unraid's auto_prepend validates and unsets csrf_token before exec.php runs.
         body.set('csrf_token', csrf);
+        body.set('gpu_tuner_csrf', csrf);
         Object.keys(fields).forEach(function (key) {
             body.set(key, fields[key]);
         });
