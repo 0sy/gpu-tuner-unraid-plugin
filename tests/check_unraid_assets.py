@@ -177,6 +177,10 @@ def check_page_and_scripts():
     ):
         require(required in remove_script, f"remove.sh missing {required!r}")
 
+    default_cfg = (ROOT / "plugin/emhttp/plugins/gpu-tuner/default.cfg").read_text()
+    for required in ('PORT="8765"', 'PUBLIC_URL=""', 'LAN_IP=""', 'BIND_IP=""'):
+        require(required in default_cfg, f"default.cfg missing {required!r}")
+
     page_text = (ROOT / "plugin/emhttp/plugins/gpu-tuner/GPUTuner.page").read_text()
     header, body = parse_page_header(page_text)
     require(header.get("Menu") == "Settings:60", "Page must be in Settings at rank 60")
@@ -192,11 +196,15 @@ def check_page_and_scripts():
         'name="PORT"',
         'name="PUBLIC_URL"',
         'name="LAN_IP"',
+        'name="BIND_IP"',
         'name="#default"',
         "/plugins/gpu-tuner/include/exec.php",
         'name="csrf_token"',
         "gpu_tuner_csrf",
         "action: 'status'",
+        'id="gpu-tuner-webui-link"',
+        "data.live_url",
+        "data.webui_url",
         "serviceAction('start')",
         "serviceAction('stop')",
         "serviceAction('restart')",
@@ -224,6 +232,8 @@ def check_page_and_scripts():
         "GPU_TUNER_RC_SCRIPT",
         "GPU_TUNER_LOG_FILE",
         "GPU_TUNER_VAR_INI",
+        "detect-ip",
+        "webui_url",
         "hash_equals",
         "'status', 'start', 'stop', 'restart', 'set-password', 'logs'",
         "$_POST['gpu_tuner_csrf']",

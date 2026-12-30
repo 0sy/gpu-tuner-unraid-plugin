@@ -43,8 +43,8 @@ disable its autostart, then install the plugin again.
 4. Open **Settings → GPU Tuner**.
 5. Set a **WebUI password** of 12–1024 characters. There is no default password. The password
    is stored as a salted hash under `/boot/config/plugins/gpu-tuner/ui/.config/gpu-tuner/`.
-6. Check the **WebUI port** (default `8765`), and optionally set **WebUI URL** and **LAN IP**.
-   Select **Apply**.
+6. Check the **WebUI port** (default `8765`). The service listens on the host's detected LAN
+   IP by default; optionally set **WebUI URL**, **LAN IP** or **Listen IP**. Select **Apply**.
 7. Open `http://<unraid-host>:8765/` in a browser and sign in with the password you set.
 
 After installation, the plugin code is in RAM and is reinstalled automatically on every boot
@@ -65,13 +65,21 @@ the end of `/var/log/gpu-tuner.log`.
 | --- | --- |
 | `PORT` | TCP port for the WebUI, 1024–65535. Default `8765`. |
 | `PUBLIC_URL` | Browser-facing URL, for example `http://192.168.1.10:8765` or `https://gpu-tuner.example.com` behind a reverse proxy. Leave blank for direct local-address access only. |
-| `LAN_IP` | Optional usable IPv4 address to allow in Host and Origin checks. Leave blank to detect the host's LAN address automatically. |
+| `BIND_IP` | Optional IPv4 listen address. Leave blank to bind the host's detected LAN IP (the default). Set a specific local IPv4 to listen only on that address, `0.0.0.0` for all interfaces, or `127.0.0.1` for localhost only. |
+| `LAN_IP` | Optional usable IPv4 address for Host/Origin checks and the live Open WebUI link. Leave blank to detect the host's LAN address automatically. An explicit non-loopback `BIND_IP` is advertised instead. |
 
 Values are validated before `/boot/config/plugins/gpu-tuner/gpu-tuner.cfg` is saved. Invalid
 entries keep the previous value and are logged. Ports are canonicalized; `LAN_IP` must be a
 usable IPv4 address or blank (loopback, `0.0.0.0/8`, link-local, multicast and reserved
-addresses are rejected); `PUBLIC_URL` must be a valid HTTP or HTTPS origin with no credentials,
-path (other than `/`), query or fragment. **Default** restores the plugin defaults.
+addresses are rejected); `BIND_IP` must be blank, a usable IPv4 address, `0.0.0.0` or
+`127.0.0.1`; `PUBLIC_URL` must be a valid HTTP or HTTPS origin with no credentials, path
+(other than `/`), query or fragment. **Default** restores the plugin defaults.
+
+The **Service** section includes an **Open WebUI** link built from the live listen IP and
+current port, so you can open the WebUI directly from the settings page. With the default
+blank `BIND_IP`, that is the host's detected LAN IP. If no usable IP is available, it falls
+back to `PUBLIC_URL` when one is configured. The link refreshes automatically when the page
+checks service status.
 
 **Apply** restarts the service only if it is already running. If the service is stopped, the
 new settings are saved and the service stays stopped until you select **Start**.
@@ -91,12 +99,18 @@ the supervisor to restore automatic fan control.
 
 ## Networking
 
-The WebUI listens on all interfaces on the configured port and remains protected by the
-password login, Host checks and Origin checks. The Host and Origin of a browser request must
-match one of:
+GPU Tuner is a native plugin and runs directly on the Unraid host network. There is no Docker
+container, bridge network or port mapping to configure. By default the WebUI binds the host's
+detected LAN IPv4 address on the configured port. Set **Listen IP** (`BIND_IP`) to bind a
+different local IP (for example a custom bridge interface such as `br0`), `0.0.0.0` to listen
+on all interfaces, or `127.0.0.1` for localhost only. If the host's IP address changes, restart
+the service so it binds the new address, or set an explicit `BIND_IP`.
+
+The WebUI remains protected by the password login, Host checks and Origin checks. The Host and
+Origin of a browser request must match one of:
 
 - `127.0.0.1:<port>` or `localhost:<port>` (for local access),
-- the configured or detected `LAN_IP:<port>`,
+- the configured or detected `LAN_IP:<port>` (or an explicit non-loopback `BIND_IP:<port>`),
 - the host and scheme from `PUBLIC_URL`.
 
 For direct access, set **WebUI URL** to the address used in your browser. If you change the
@@ -106,8 +120,8 @@ URL and point the proxy at the Unraid host and configured WebUI port.
 Automatic `LAN_IP` detection prefers the source address of the default IPv4 route, then global
 interface addresses and hostname lookups. It ignores unusable values such as `0.0.0.0/8`, which
 some Unraid hosts report for their hostname. If you still see an unexpected detected IP in
-`/var/log/gpu-tuner.log`, set **LAN IP** or **WebUI URL** explicitly in
-**Settings → GPU Tuner** and apply.
+`/var/log/gpu-tuner.log`, set **LAN IP** (`BIND_IP` if you also want to change the listen
+address) or **WebUI URL** explicitly in **Settings → GPU Tuner** and apply.
 
 HTTP and HTTPS URLs with IP addresses or DNS names are supported. Credentials, paths beyond
 `/`, queries and fragments are rejected. If `PUBLIC_URL` uses HTTPS, cookies for that public
@@ -180,8 +194,8 @@ command.
   backup or remove the corrupt state file to start from an empty saved state, then start the
   service again.
 - **Settings rejected at startup:** inspect `/boot/config/plugins/gpu-tuner/gpu-tuner.cfg`;
-  it must contain only valid `PORT`, `PUBLIC_URL` and `LAN_IP` values. Correct invalid values
-  from **Settings → GPU Tuner** or restore a backup.
+  it must contain only valid `PORT`, `PUBLIC_URL`, `LAN_IP` and `BIND_IP` values. Correct
+  invalid values from **Settings → GPU Tuner** or restore a backup.
 
 ## Persistent data
 
@@ -196,7 +210,7 @@ ephemeral in the runtime directory.
 
 | Path | Purpose |
 | --- | --- |
-| `gpu-tuner.cfg` | Settings: `PORT`, `PUBLIC_URL`, `LAN_IP` |
+| `gpu-tuner.cfg` | Settings: `PORT`, `PUBLIC_URL`, `LAN_IP`, `BIND_IP` |
 | `config/config.json` | Daemon configuration, allowed WebUI uid and combined GPU power budget |
 | `state/state.json` | Saved GPU settings: power limits, fan curves/modes, clock caps |
 | `ui/.config/gpu-tuner/password.hash` | WebUI password hash |
@@ -228,7 +242,9 @@ reinstall offline.
 - **HTTP 421 or 403:** ensure `PUBLIC_URL` matches the browser scheme, hostname and non-default
   port, or set `LAN_IP` to the address used. For reverse proxies, preserve `Host` and `Origin`.
 - **Service is stopped or will not start:** check **Settings → GPU Tuner** status and refresh
-  the log, or run `/etc/rc.d/rc.gpu-tuner status` and read `/var/log/gpu-tuner.log`.
+  the log, or run `/etc/rc.d/rc.gpu-tuner status` and read `/var/log/gpu-tuner.log`. If the
+  log says `cannot listen on <ip>:<port>`, the configured `BIND_IP` is not assigned to the
+  host; clear it to use the detected host IP, choose a local address, or use `0.0.0.0`.
 - **Password authentication unavailable:** the stored hash is missing or invalid. Set a
   password from the settings page or run `gpu-tuner-reset-password`.
 - **GPU not detected:** check the NVIDIA Driver plugin, `nvidia-smi`, and that the GPU is not

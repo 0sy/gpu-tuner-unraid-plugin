@@ -37,7 +37,7 @@ DEFAULT_LIB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PORT = 8765
 DEFAULT_UI_USER = "nobody"
 CONFIG_NAME = "gpu-tuner.cfg"
-PLUGIN_KEYS = ("PORT", "PUBLIC_URL", "LAN_IP")
+PLUGIN_KEYS = ("PORT", "PUBLIC_URL", "LAN_IP", "BIND_IP")
 
 
 # ── filesystem helpers ──────────────────────────────────────────────────────────────────────
@@ -425,7 +425,7 @@ def validate_public_url(value):
 
 
 def load_plugin_settings(path):
-    settings = {"PORT": str(DEFAULT_PORT), "PUBLIC_URL": "", "LAN_IP": ""}
+    settings = {"PORT": str(DEFAULT_PORT), "PUBLIC_URL": "", "LAN_IP": "", "BIND_IP": ""}
     try:
         with open(path, encoding="utf-8") as handle:
             raw = handle.read(64 * 1024)
@@ -460,6 +460,16 @@ def load_plugin_settings(path):
             ) from None
         lan_ip = str(address)
     settings["LAN_IP"] = lan_ip
+
+    bind_ip = parsed.get("BIND_IP", "").strip()
+    if bind_ip:
+        address = _valid_bind_ipv4(bind_ip)
+        if address is None:
+            raise RuntimeError(
+                f"Invalid BIND_IP in {path}: must be 0.0.0.0, 127.0.0.1, or a usable IPv4 address"
+            ) from None
+        bind_ip = str(address)
+    settings["BIND_IP"] = bind_ip
     return settings
 
 
@@ -555,6 +565,40 @@ def _usable_lan_ipv4(value):
     return address
 
 
+def _valid_bind_ipv4(value):
+    """Validate a WebUI listen address: 0.0.0.0, 127.0.0.1 or a usable host IPv4."""
+    try:
+        address = ipaddress.IPv4Address(str(value).strip())
+    except ValueError:
+        return None
+    if address.is_unspecified:
+        return address if str(address) == "0.0.0.0" else None
+    if address.is_loopback:
+        return address if str(address) == "127.0.0.1" else None
+    return _usable_lan_ipv4(str(address))
+
+
+def resolve_bind_addresses(settings, lan_ip):
+    """Return (listen_ip, advertised_ip) for the WebUI.
+
+    BIND_IP defaults to the host's detected/configured LAN IP. An explicit usable
+    non-loopback BIND_IP is also advertised for Host/Origin checks and the settings link;
+    0.0.0.0 and 127.0.0.1 keep the detected host IP as the advertised address.
+    """
+    bind_setting = settings.get("BIND_IP", "")
+    if bind_setting:
+        listen_ip = bind_setting
+        address = ipaddress.IPv4Address(bind_setting)
+        if address.is_unspecified or address.is_loopback:
+            advertised_ip = lan_ip
+        else:
+            advertised_ip = bind_setting
+    else:
+        listen_ip = lan_ip or "0.0.0.0"
+        advertised_ip = lan_ip
+    return listen_ip, advertised_ip
+
+
 def detect_lan_ip(configured=""):
     if configured:
         address = _usable_lan_ipv4(configured)
@@ -637,6 +681,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     settings = load_plugin_settings(config_path)
     port = int(settings["PORT"])
     lan_ip = detect_lan_ip(settings["LAN_IP"])
+    bind_ip, advertised_ip = resolve_bind_addresses(settings, lan_ip)
 
     run_dir = os.path.dirname(socket_path) or DEFAULT_RUN_DIR
     os.makedirs(run_dir, exist_ok=True)
@@ -651,9 +696,9 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     env = os.environ.copy()
     env.pop("GPU_TUNER_INITIAL_PASSWORD", None)
     env["HOME"] = runtime_home
-    env["GPU_TUNER_BIND"] = "0.0.0.0"
-    if lan_ip:
-        env["GPU_TUNER_LAN_IP"] = lan_ip
+    env["GPU_TUNER_BIND"] = bind_ip
+    if advertised_ip:
+        env["GPU_TUNER_LAN_IP"] = advertised_ip
     else:
         env.pop("GPU_TUNER_LAN_IP", None)
     if settings["PUBLIC_URL"]:
@@ -727,7 +772,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
         children.append(ui)
         print(
             f"Supervisor: daemon and UI started on port {port}"
-            + (f" (LAN IP {lan_ip})" if lan_ip else ""),
+            + (f" (bind {bind_ip}, LAN IP {advertised_ip})" if advertised_ip else f" (bind {bind_ip})"),
             flush=True,
         )
 

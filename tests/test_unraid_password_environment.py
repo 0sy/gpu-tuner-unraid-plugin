@@ -87,7 +87,7 @@ class PasswordEnvironmentTests(unittest.TestCase):
         self.assertEqual(len(captured), 2)
         for child in captured:
             self.assertNotIn("GPU_TUNER_INITIAL_PASSWORD", child["env"])
-            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "0.0.0.0")
+            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "192.168.1.20")
             self.assertEqual(child["env"]["GPU_TUNER_LAN_IP"], "192.168.1.20")
             self.assertEqual(
                 child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
@@ -101,6 +101,64 @@ class PasswordEnvironmentTests(unittest.TestCase):
             Path(self.data_dir) / "ui/.config/gpu-tuner/browser-sessions.json"
         )
         self.assertTrue(persisted.is_file())
+
+    def test_supervisor_uses_explicit_bind_ip_and_advertises_it(self):
+        socket_path = str(Path(self.temp.name) / "control.sock")
+        captured = []
+
+        class FakeProcess:
+            def __init__(self, pid):
+                self.pid = pid
+                self.returncode = None
+
+            def poll(self):
+                if self.pid == 2:
+                    self.returncode = 1
+                    return 1
+                return None
+
+            def terminate(self):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.returncode = -9
+
+        def fake_popen(command, env=None, **kwargs):
+            captured.append({"command": list(command), "env": dict(env or {})})
+            if len(captured) == 1:
+                Path(socket_path).write_text("socket")
+            return FakeProcess(len(captured))
+
+        config_path = Path(self.temp.name) / "gpu-tuner.cfg"
+        config_path.write_text(
+            'PORT="8765"\nPUBLIC_URL=""\nLAN_IP=""\nBIND_IP="10.0.0.9"\n'
+        )
+        with patch.object(
+            unraid_plugin, "resolve_ui_account", return_value=(os.getuid(), os.getgid())
+        ), patch.object(
+            unraid_plugin, "detect_lan_ip", return_value="192.168.1.20"
+        ), patch.object(
+            unraid_plugin, "_restore_fans"
+        ), patch.object(
+            unraid_plugin.subprocess, "Popen", side_effect=fake_popen
+        ), patch.object(
+            unraid_plugin.time, "sleep"
+        ):
+            result = unraid_plugin.supervise(
+                self.data_dir,
+                str(config_path),
+                str(ROOT),
+                socket_path,
+            )
+
+        self.assertEqual(result, 1)
+        self.assertEqual(len(captured), 2)
+        for child in captured:
+            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "10.0.0.9")
+            self.assertEqual(child["env"]["GPU_TUNER_LAN_IP"], "10.0.0.9")
 
     def test_set_password_command_reads_only_stdin(self):
         env = os.environ.copy()

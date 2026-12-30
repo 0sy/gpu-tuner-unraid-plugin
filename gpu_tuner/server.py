@@ -466,14 +466,15 @@ def cmd_serve(args):
         sys.exit(f"gpu-tuner: {args.hosts}: {e}")
     h = hub.Hub(machines, lambda m: make_link(m, args.socket))
     h.start()
+    bind = os.environ.get("GPU_TUNER_BIND", "127.0.0.1").strip() or "127.0.0.1"
     try:
-        httpd = ThreadingHTTPServer((os.environ.get("GPU_TUNER_BIND", "127.0.0.1"), args.port), make_handler(h, token, args.port))
+        httpd = ThreadingHTTPServer((bind, args.port), make_handler(h, token, args.port))
     except OSError as e:
         h.stop()
-        sys.exit(f"gpu-tuner: cannot listen on 127.0.0.1:{args.port}: {e}")
+        sys.exit(f"gpu-tuner: cannot listen on {bind}:{args.port}: {e}")
     httpd.daemon_threads = True
     names = ", ".join(m["id"] + (f" (ssh {m['ssh']})" if m["ssh"] else "") for m in machines)
-    print(f"gpu-tuner {__version__} on http://127.0.0.1:{args.port}/  managing {names}\n"
+    print(f"gpu-tuner {__version__} on http://{bind}:{args.port}/  managing {names}\n"
           f"sign in with: gpu-tuner open", flush=True)
     try:
         httpd.serve_forever()

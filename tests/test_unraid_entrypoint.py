@@ -20,6 +20,7 @@ from gpu_tuner.unraid_plugin import (
     main,
     parse_ini_text,
     prepare_ui_runtime,
+    resolve_bind_addresses,
     set_password,
     sync_browser_sessions_to_flash,
     validate_existing_state,
@@ -229,7 +230,7 @@ class PluginSettingsTests(unittest.TestCase):
     def test_defaults_when_file_missing(self):
         self.assertEqual(
             load_plugin_settings(str(self.cfg)),
-            {"PORT": "8765", "PUBLIC_URL": "", "LAN_IP": ""},
+            {"PORT": "8765", "PUBLIC_URL": "", "LAN_IP": "", "BIND_IP": ""},
         )
 
     def test_valid_settings_are_canonicalized(self):
@@ -237,6 +238,7 @@ class PluginSettingsTests(unittest.TestCase):
             'PORT="08765"\n'
             'PUBLIC_URL="https://gpu-tuner.example.com"\n'
             'LAN_IP="192.168.1.20"\n'
+            'BIND_IP="10.0.0.8"\n'
         )
         self.assertEqual(
             load_plugin_settings(str(self.cfg)),
@@ -244,6 +246,7 @@ class PluginSettingsTests(unittest.TestCase):
                 "PORT": "8765",
                 "PUBLIC_URL": "https://gpu-tuner.example.com",
                 "LAN_IP": "192.168.1.20",
+                "BIND_IP": "10.0.0.8",
             },
         )
 
@@ -282,6 +285,53 @@ class PluginSettingsTests(unittest.TestCase):
                 self.cfg.write_text(f'PORT="8765"\nLAN_IP="{value}"\n')
                 with self.assertRaises(RuntimeError):
                     load_plugin_settings(str(self.cfg))
+
+    def test_bind_ip_settings_validation(self):
+        for value in ("", "0.0.0.0", "127.0.0.1", "192.168.1.30"):
+            with self.subTest(value=value):
+                self.cfg.write_text(f'PORT="8765"\nBIND_IP="{value}"\n')
+                self.assertEqual(
+                    load_plugin_settings(str(self.cfg))["BIND_IP"], value
+                )
+        for value in (
+            "not-an-ip",
+            "999.1.1.1",
+            "2001:db8::1",
+            "0.0.0.42",
+            "127.0.0.2",
+            "169.254.1.10",
+            "224.0.0.1",
+            "255.255.255.255",
+        ):
+            with self.subTest(value=value):
+                self.cfg.write_text(f'PORT="8765"\nBIND_IP="{value}"\n')
+                with self.assertRaises(RuntimeError):
+                    load_plugin_settings(str(self.cfg))
+
+    def test_resolve_bind_addresses_defaults_to_host_ip(self):
+        settings = {"BIND_IP": ""}
+        self.assertEqual(
+            resolve_bind_addresses(settings, "192.168.1.50"),
+            ("192.168.1.50", "192.168.1.50"),
+        )
+        self.assertEqual(
+            resolve_bind_addresses(settings, ""),
+            ("0.0.0.0", ""),
+        )
+
+    def test_resolve_bind_addresses_explicit_overrides(self):
+        self.assertEqual(
+            resolve_bind_addresses({"BIND_IP": "10.0.0.9"}, "192.168.1.50"),
+            ("10.0.0.9", "10.0.0.9"),
+        )
+        self.assertEqual(
+            resolve_bind_addresses({"BIND_IP": "0.0.0.0"}, "192.168.1.50"),
+            ("0.0.0.0", "192.168.1.50"),
+        )
+        self.assertEqual(
+            resolve_bind_addresses({"BIND_IP": "127.0.0.1"}, "192.168.1.50"),
+            ("127.0.0.1", "192.168.1.50"),
+        )
 
     def test_validate_public_url(self):
         self.assertEqual(validate_public_url(""), "")

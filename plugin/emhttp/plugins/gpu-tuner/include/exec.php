@@ -21,6 +21,9 @@ $gpuTunerLogFile = defined('GPU_TUNER_LOG_FILE')
 $gpuTunerVarIni = defined('GPU_TUNER_VAR_INI')
     ? GPU_TUNER_VAR_INI
     : '/var/local/emhttp/var.ini';
+$gpuTunerConfigFile = defined('GPU_TUNER_CONFIG_FILE')
+    ? GPU_TUNER_CONFIG_FILE
+    : rtrim($gpuTunerDataDir, '/') . '/gpu-tuner.cfg';
 
 if (!function_exists('gpu_tuner_exec_json')) {
     function gpu_tuner_exec_json($status, $payload)
@@ -80,6 +83,109 @@ if (!function_exists('gpu_tuner_exec_run')) {
     }
 }
 
+if (!function_exists('gpu_tuner_exec_read_config')) {
+    function gpu_tuner_exec_read_config($path)
+    {
+        $settings = ['PORT' => '8765', 'PUBLIC_URL' => '', 'LAN_IP' => ''];
+        $raw = @file_get_contents($path);
+        if (!is_string($raw)) {
+            return $settings;
+        }
+        foreach (preg_split('/\r?\n/', $raw) as $line) {
+            if (preg_match('/^\s*([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$/', $line, $match)) {
+                $settings[$match[1]] = $match[2];
+            } elseif (preg_match('/^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$/', $line, $match)) {
+                $settings[$match[1]] = $match[2];
+            }
+        }
+        return $settings;
+    }
+}
+
+if (!function_exists('gpu_tuner_exec_valid_public_url')) {
+    function gpu_tuner_exec_valid_public_url($value)
+    {
+        if (!is_string($value) || $value === '' || strlen($value) > 2048) {
+            return false;
+        }
+        if (preg_match('/[\x00-\x20\x7f"\\\\]/', $value)) {
+            return false;
+        }
+        if (strpos($value, '?') !== false || strpos($value, '#') !== false) {
+            return false;
+        }
+        $parts = @parse_url($value);
+        if (!is_array($parts)) {
+            return false;
+        }
+        $scheme = strtolower($parts['scheme'] ?? '');
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            return false;
+        }
+        if (!isset($parts['host']) || $parts['host'] === '') {
+            return false;
+        }
+        if (
+            isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+        ) {
+            return false;
+        }
+        if (isset($parts['path']) && $parts['path'] !== '' && $parts['path'] !== '/') {
+            return false;
+        }
+        return true;
+    }
+}
+
+if (!function_exists('gpu_tuner_exec_webui_link')) {
+    function gpu_tuner_exec_webui_link($helper, $dataDir, $configPath)
+    {
+        $settings = gpu_tuner_exec_read_config($configPath);
+        $portText = trim($settings['PORT'] ?? '8765');
+        $port = 8765;
+        if (preg_match('/^[0-9]{1,5}$/', $portText)) {
+            $candidate = (int) $portText;
+            if ($candidate >= 1024 && $candidate <= 65535) {
+                $port = $candidate;
+            }
+        }
+
+        $lanIp = '';
+        [$status, $stdout, $stderr] = gpu_tuner_exec_run([
+            $helper, '--data', $dataDir, 'detect-ip', '--config', $configPath,
+        ]);
+        if ($status === 0) {
+            $candidate = trim($stdout);
+            if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                $lanIp = $candidate;
+            }
+        }
+
+        $bindSetting = trim($settings['BIND_IP'] ?? '');
+        $listenAddress = $bindSetting !== '' ? $bindSetting : $lanIp;
+        $liveHost = $lanIp;
+        if ($bindSetting !== '') {
+            if (filter_var($bindSetting, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                $liveHost = $bindSetting === '0.0.0.0' ? $lanIp : $bindSetting;
+            }
+        }
+        $liveUrl = $liveHost !== '' ? 'http://' . $liveHost . ':' . $port . '/' : '';
+        $publicUrl = trim($settings['PUBLIC_URL'] ?? '');
+        if ($publicUrl !== '' && !gpu_tuner_exec_valid_public_url($publicUrl)) {
+            $publicUrl = '';
+        }
+        return [
+            'lan_ip' => $lanIp,
+            'bind_ip' => $listenAddress,
+            'port' => $port,
+            'public_url' => $publicUrl,
+            'live_url' => $liveUrl,
+            'webui_url' => $publicUrl !== '' ? $publicUrl : $liveUrl,
+        ];
+    }
+}
+
 if (!function_exists('gpu_tuner_exec_log_tail')) {
     function gpu_tuner_exec_log_tail($path, $max_lines = 200)
     {
@@ -123,6 +229,7 @@ if (!is_string($gpuTunerAction) || !in_array($gpuTunerAction, [
 if ($gpuTunerAction === 'status') {
     [$status, $stdout, $stderr] = gpu_tuner_exec_run([$gpuTunerRcScript, 'status']);
     $text = trim($stdout . ($stderr !== '' ? "\n" . $stderr : ''));
+    $webui = gpu_tuner_exec_webui_link($gpuTunerHelper, $gpuTunerDataDir, $gpuTunerConfigFile);
     gpu_tuner_exec_json(200, [
         'ok' => true,
         'running' => $status === 0,
@@ -130,6 +237,12 @@ if ($gpuTunerAction === 'status') {
         'password_set' => is_file(
             rtrim($gpuTunerDataDir, '/') . '/ui/.config/gpu-tuner/password.hash'
         ),
+        'webui_url' => $webui['webui_url'],
+        'live_url' => $webui['live_url'],
+        'lan_ip' => $webui['lan_ip'],
+        'bind_ip' => $webui['bind_ip'],
+        'port' => $webui['port'],
+        'public_url' => $webui['public_url'],
     ]);
 }
 

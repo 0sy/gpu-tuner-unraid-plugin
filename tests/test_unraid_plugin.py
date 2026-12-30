@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-VERSION = "1.3.1-unraid.1-beta.8"
+VERSION = "1.3.1-unraid.1-beta.9"
 
 
 class ShellSyntaxTests(unittest.TestCase):
@@ -272,11 +272,13 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
         }
         post = {
             "PORT": "08765",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": " 192.168.1.7 ",
+            "BIND_IP": " 0.0.0.0 ",
         }
         data, _ = self.run_include(post, previous)
         self.assertEqual(
@@ -285,6 +287,7 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
                 "PORT": "8765",
                 "PUBLIC_URL": "https://good.example",
                 "LAN_IP": "192.168.1.7",
+                "BIND_IP": "0.0.0.0",
             },
         )
         self.assertEqual(self.arg_log.read_text(), "validate-url\n")
@@ -295,25 +298,29 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
         }
         post = {
             "PORT": "80",
             "PUBLIC_URL": "https://bad.example",
             "LAN_IP": "999.1.1.1",
+            "BIND_IP": "not-an-ip",
         }
         data, _ = self.run_include(post, previous)
         self.assertEqual(data["post"], previous)
         log = self.log.read_text()
-        for key in ("PORT", "PUBLIC_URL", "LAN_IP"):
+        for key in ("PORT", "PUBLIC_URL", "LAN_IP", "BIND_IP"):
             self.assertIn(f"invalid {key}", log)
         self.assertNotIn("bad.example", log)
         self.assertNotIn("999.1.1.1", log)
+        self.assertNotIn("not-an-ip", log)
 
     def test_unsuitable_lan_ip_falls_back_to_previous(self):
         previous = {
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
         }
         for value in (
             "0.0.0.42",
@@ -329,23 +336,74 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
                         "PORT": "9000",
                         "PUBLIC_URL": "https://good.example",
                         "LAN_IP": value,
+                        "BIND_IP": "10.0.0.6",
                     },
                     previous,
                 )
                 self.assertEqual(data["post"]["LAN_IP"], "10.0.0.5")
                 self.assertIn("invalid LAN_IP", self.log.read_text())
 
+    def test_unsuitable_bind_ip_falls_back_to_previous(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
+        }
+        for value in (
+            "not-an-ip",
+            "0.0.0.42",
+            "127.0.0.2",
+            "169.254.1.10",
+            "224.0.0.1",
+            "255.255.255.255",
+        ):
+            with self.subTest(value=value):
+                data, _ = self.run_include(
+                    {
+                        "PORT": "9000",
+                        "PUBLIC_URL": "https://good.example",
+                        "LAN_IP": "10.0.0.5",
+                        "BIND_IP": value,
+                    },
+                    previous,
+                )
+                self.assertEqual(data["post"]["BIND_IP"], "10.0.0.6")
+                self.assertIn("invalid BIND_IP", self.log.read_text())
+
+    def test_bind_ip_accepts_loopback_all_and_specific_ip(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+            "BIND_IP": "",
+        }
+        for value in ("", "0.0.0.0", "127.0.0.1", "192.168.1.30"):
+            with self.subTest(value=value):
+                data, _ = self.run_include(
+                    {
+                        "PORT": "9000",
+                        "PUBLIC_URL": "https://good.example",
+                        "LAN_IP": "10.0.0.5",
+                        "BIND_IP": value,
+                    },
+                    previous,
+                )
+                self.assertEqual(data["post"]["BIND_IP"], value)
+
     def test_rejects_config_injection_and_strips_unknown_keys(self):
         previous = {
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "",
         }
         hostile = 'https://good.example"\nLAN_IP="1.2.3.4'
         post = {
             "PORT": ["8765"],
             "PUBLIC_URL": hostile,
             "LAN_IP": "",
+            "BIND_IP": "",
             "EVIL": "x",
             "#note": "kept",
         }
@@ -357,6 +415,7 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
         self.assertEqual(data["post"]["PORT"], "9000")
         self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
         self.assertEqual(data["post"]["LAN_IP"], "")
+        self.assertEqual(data["post"]["BIND_IP"], "")
         self.assertNotIn("\nLAN_IP", raw.replace("\\n", "\n"))
 
     def test_default_submission_skips_validation_override(self):
@@ -364,16 +423,19 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
         }
         post = {
             "#default": "Default",
             "PORT": "80",
             "PUBLIC_URL": "bad",
             "LAN_IP": "bad",
+            "BIND_IP": "bad",
         }
         data, _ = self.run_include(post, previous)
         self.assertEqual(data["post"]["PORT"], "80")
         self.assertEqual(data["post"]["PUBLIC_URL"], "bad")
+        self.assertEqual(data["post"]["BIND_IP"], "bad")
         self.assertFalse(self.log.exists())
 
     def test_whitespace_only_or_empty_url_handling(self):
@@ -381,16 +443,30 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
             "LAN_IP": "10.0.0.5",
+            "BIND_IP": "",
         }
         data, _ = self.run_include(
-            {"PORT": "9000", "PUBLIC_URL": "   ", "LAN_IP": ""}, previous
+            {
+                "PORT": "9000",
+                "PUBLIC_URL": "   ",
+                "LAN_IP": "",
+                "BIND_IP": "",
+            },
+            previous,
         )
         self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
         data, _ = self.run_include(
-            {"PORT": "9000", "PUBLIC_URL": "", "LAN_IP": ""}, previous
+            {
+                "PORT": "9000",
+                "PUBLIC_URL": "",
+                "LAN_IP": "",
+                "BIND_IP": "",
+            },
+            previous,
         )
         self.assertEqual(data["post"]["PUBLIC_URL"], "")
         self.assertEqual(data["post"]["LAN_IP"], "")
+        self.assertEqual(data["post"]["BIND_IP"], "")
 
 
 @unittest.skipUnless(PHP, "php is required for plugin endpoint tests")
@@ -403,6 +479,8 @@ class ExecEndpointTests(unittest.TestCase):
         self.data_dir.mkdir()
         self.var_ini = self.temp_dir / "var.ini"
         self.var_ini.write_text('csrf_token="tok123"\nother="x"\n')
+        self.config_file = self.data_dir / "gpu-tuner.cfg"
+        self.config_file.write_text('PORT="8765"\nPUBLIC_URL=""\nLAN_IP=""\nBIND_IP=""\n')
         self.log_file = self.temp_dir / "gpu-tuner.log"
         self.rc_log = self.temp_dir / "rc.log"
         self.rc_flag = self.temp_dir / "running"
@@ -430,6 +508,13 @@ class ExecEndpointTests(unittest.TestCase):
             f"cat > {shlex.quote(str(self.stdin_log))}\n"
             f"if [ -f {shlex.quote(str(self.helper_fail))} ]; then "
             "echo 'helper failed' >&2; exit 1; fi\n"
+            "if [ \"$#\" -eq 5 ] && [ \"$1\" = \"--data\" ] && "
+            f"[ \"$2\" = {shlex.quote(str(self.data_dir))} ] && "
+            "[ \"$3\" = \"detect-ip\" ] && [ \"$4\" = \"--config\" ] && "
+            f"[ \"$5\" = {shlex.quote(str(self.config_file))} ]; then\n"
+            "  echo '192.168.1.50'\n"
+            "  exit 0\n"
+            "fi\n"
             "if [ \"$#\" -eq 3 ] && [ \"$1\" = \"--data\" ] && "
             f"[ \"$2\" = {shlex.quote(str(self.data_dir))} ] && "
             "[ \"$3\" = \"set-password\" ]; then\n"
@@ -489,6 +574,80 @@ include {json.dumps(str(self.include))};
         self.assertEqual(status, 200, payload)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["status"], "stopped")
+
+    def test_status_reports_live_webui_link(self):
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["webui_url"], "http://192.168.1.50:8765/")
+        self.assertEqual(payload["live_url"], "http://192.168.1.50:8765/")
+        self.assertEqual(payload["lan_ip"], "192.168.1.50")
+        self.assertEqual(payload["port"], 8765)
+        self.assertEqual(payload["public_url"], "")
+        self.assertEqual(
+            self.argv_log.read_text().splitlines(),
+            [
+                "--data",
+                str(self.data_dir),
+                "detect-ip",
+                "--config",
+                str(self.config_file),
+            ],
+        )
+
+    def test_status_uses_configured_port_and_public_url(self):
+        self.config_file.write_text(
+            'PORT="9000"\nPUBLIC_URL="https://gpu-tuner.example.com"\nLAN_IP=""\nBIND_IP=""\n'
+        )
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["webui_url"], "https://gpu-tuner.example.com")
+        self.assertEqual(payload["live_url"], "http://192.168.1.50:9000/")
+        self.assertEqual(payload["port"], 9000)
+        self.assertEqual(payload["public_url"], "https://gpu-tuner.example.com")
+
+    def test_status_uses_configured_bind_ip_for_live_link(self):
+        self.config_file.write_text(
+            'PORT="8765"\nPUBLIC_URL=""\nLAN_IP=""\nBIND_IP="10.0.0.9"\n'
+        )
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["bind_ip"], "10.0.0.9")
+        self.assertEqual(payload["live_url"], "http://10.0.0.9:8765/")
+        self.assertEqual(payload["webui_url"], "http://10.0.0.9:8765/")
+
+    def test_status_handles_all_interfaces_and_loopback_bind_ip(self):
+        for bind, expected in (
+            ("0.0.0.0", "http://192.168.1.50:8765/"),
+            ("127.0.0.1", "http://127.0.0.1:8765/"),
+        ):
+            with self.subTest(bind=bind):
+                self.config_file.write_text(
+                    f'PORT="8765"\nPUBLIC_URL=""\nLAN_IP=""\nBIND_IP="{bind}"\n'
+                )
+                status, payload = self.call(
+                    {"action": "status", "csrf_token": "tok123"}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(payload["live_url"], expected)
+
+    def test_status_ignores_unsafe_bind_and_public_url(self):
+        self.config_file.write_text(
+            'PORT="8765"\nPUBLIC_URL="javascript:alert(1)"\nLAN_IP=""\nBIND_IP="bad"\n'
+        )
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["webui_url"], "http://192.168.1.50:8765/")
+        self.assertEqual(payload["live_url"], "http://192.168.1.50:8765/")
+        self.assertEqual(payload["public_url"], "")
+
+    def test_status_ignores_unsafe_public_url_and_falls_back_to_live_ip(self):
+        self.config_file.write_text(
+            'PORT="8765"\nPUBLIC_URL="javascript:alert(1)"\nLAN_IP=""\nBIND_IP=""\n'
+        )
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["webui_url"], "http://192.168.1.50:8765/")
+        self.assertEqual(payload["public_url"], "")
 
     def test_status_start_stop_restart_use_fixed_rc_script(self):
         status, payload = self.call({"action": "status", "csrf_token": "tok123"})

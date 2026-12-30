@@ -11,7 +11,7 @@ $gpuTunerVarIni = defined('GPU_TUNER_VAR_INI')
     ? GPU_TUNER_VAR_INI
     : '/var/local/emhttp/var.ini';
 
-$gpuTunerSettings = ['PORT' => '8765', 'PUBLIC_URL' => '', 'LAN_IP' => ''];
+$gpuTunerSettings = ['PORT' => '8765', 'PUBLIC_URL' => '', 'LAN_IP' => '', 'BIND_IP' => ''];
 $gpuTunerConfigText = @file_get_contents(rtrim($gpuTunerDataDir, '/') . '/gpu-tuner.cfg');
 if (is_string($gpuTunerConfigText)) {
     foreach (preg_split('/\r?\n/', $gpuTunerConfigText) as $line) {
@@ -69,6 +69,9 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 <button type="button" id="gpu-tuner-restart">Restart</button>
 <span>Status: <strong id="gpu-tuner-status">checking...</strong></span>
 </div>
+<div class="gpu-tuner-actions">
+<a id="gpu-tuner-webui-link" target="_blank" rel="noopener noreferrer" style="display:none"></a>
+</div>
 <pre id="gpu-tuner-service-output" class="gpu-tuner-output"></pre>
 
 <div class="title"><span class="left"><i class="fa fa-globe"></i> WebUI settings</span></div>
@@ -89,9 +92,14 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
 <td class="gpu-tuner-help">Address opened in the browser, for example <code>http://192.168.1.10:8765</code> or <code>https://gpu-tuner.example.com</code> behind a reverse proxy. Leave blank to use local addresses only.</td>
 </tr>
 <tr class="gpu-tuner-row">
+<td>Listen IP</td>
+<td><input type="text" id="gpu-tuner-bind-ip" name="BIND_IP" value="<?php echo $gpuTunerEscape($gpuTunerSettings['BIND_IP']); ?>" placeholder="host IP (auto)"></td>
+<td class="gpu-tuner-help">IPv4 address the WebUI listens on. Leave blank to bind the host's detected LAN IP. Use <code>0.0.0.0</code> for all interfaces or <code>127.0.0.1</code> for localhost only.</td>
+</tr>
+<tr class="gpu-tuner-row">
 <td>LAN IP</td>
 <td><input type="text" id="gpu-tuner-lan-ip" name="LAN_IP" value="<?php echo $gpuTunerEscape($gpuTunerSettings['LAN_IP']); ?>" placeholder="auto"></td>
-<td class="gpu-tuner-help">Optional IPv4 address to allow directly in Host/Origin checks. Leave blank to detect automatically.</td>
+<td class="gpu-tuner-help">Optional IPv4 address for the live Host/Origin check and Open WebUI link. Leave blank to detect automatically. An explicit non-loopback Listen IP is advertised instead.</td>
 </tr>
 </table>
 <div class="gpu-tuner-actions">
@@ -138,6 +146,7 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
         : <?php echo json_encode($gpuTunerCsrf); ?>;
 
     var statusEl = document.getElementById('gpu-tuner-status');
+    var webuiLink = document.getElementById('gpu-tuner-webui-link');
     var warningEl = document.getElementById('gpu-tuner-password-warning');
     var serviceOutput = document.getElementById('gpu-tuner-service-output');
     var logsEl = document.getElementById('gpu-tuner-logs');
@@ -182,6 +191,21 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
         });
     }
 
+    function setWebuiLink(data) {
+        var url = (typeof data.live_url === 'string' && data.live_url)
+            ? data.live_url
+            : (typeof data.webui_url === 'string' ? data.webui_url : '');
+        if (/^https?:\/\//i.test(url)) {
+            webuiLink.href = url;
+            webuiLink.textContent = 'Open WebUI: ' + url;
+            webuiLink.style.display = '';
+        } else {
+            webuiLink.removeAttribute('href');
+            webuiLink.textContent = '';
+            webuiLink.style.display = 'none';
+        }
+    }
+
     function refreshStatus() {
         return post({action: 'status'}).then(function (data) {
             if (!data.ok) {
@@ -192,6 +216,7 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
             statusEl.textContent = data.running ? (data.status || 'running') : 'stopped';
             statusEl.className = data.running ? 'green-text' : 'red-text';
             warningEl.style.display = data.password_set ? 'none' : '';
+            setWebuiLink(data);
         });
     }
 
@@ -214,6 +239,13 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
             } else {
                 logsEl.textContent = data.error || 'Unable to read log';
             }
+        });
+    }
+
+    var settingsForm = document.getElementById('gpu-tuner-settings-form');
+    if (settingsForm) {
+        settingsForm.addEventListener('submit', function () {
+            window.setTimeout(refreshStatus, 2000);
         });
     }
 

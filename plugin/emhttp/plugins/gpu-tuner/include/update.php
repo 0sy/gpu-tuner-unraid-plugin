@@ -11,6 +11,7 @@ $gpuTunerDefaults = [
     'PORT' => '8765',
     'PUBLIC_URL' => '',
     'LAN_IP' => '',
+    'BIND_IP' => '',
 ];
 
 $gpuTunerHelper = defined('GPU_TUNER_UNRAID_HELPER')
@@ -105,6 +106,43 @@ $gpuTunerCanonicalLanIp = static function ($value) {
     return $canonical;
 };
 
+$gpuTunerCanonicalBindIp = static function ($value) {
+    if (!is_string($value)) {
+        return null;
+    }
+    $value = trim($value);
+    if ($value === '') {
+        return '';
+    }
+    if (filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+        return null;
+    }
+    $packed = @inet_pton($value);
+    if ($packed === false || strlen($packed) !== 4) {
+        return null;
+    }
+    $canonical = inet_ntop($packed);
+    if (!is_string($canonical)) {
+        return null;
+    }
+    $octets = array_map('intval', explode('.', $canonical));
+    if (count($octets) !== 4) {
+        return null;
+    }
+    // Allow 0.0.0.0 (all interfaces) and 127.0.0.1 (local only), but reject
+    // multicast/reserved/link-local addresses and the rest of 0.0.0.0/8.
+    if ($octets[0] === 0) {
+        return $canonical === '0.0.0.0' ? $canonical : null;
+    }
+    if ($octets[0] === 127) {
+        return $canonical === '127.0.0.1' ? $canonical : null;
+    }
+    if (($octets[0] === 169 && $octets[1] === 254) || $octets[0] >= 224) {
+        return null;
+    }
+    return $canonical;
+};
+
 $gpuTunerCanonicalPublicUrl = static function ($value) use ($gpuTunerHelper) {
     if (!is_string($value)) {
         return null;
@@ -126,6 +164,7 @@ $gpuTunerValidators = [
     'PORT' => $gpuTunerCanonicalPort,
     'PUBLIC_URL' => $gpuTunerCanonicalPublicUrl,
     'LAN_IP' => $gpuTunerCanonicalLanIp,
+    'BIND_IP' => $gpuTunerCanonicalBindIp,
 ];
 
 $gpuTunerPrevious = [];
@@ -163,7 +202,7 @@ if (!isset($_POST) || !is_array($_POST)) {
     $_POST = [];
 }
 
-// Only the three settings fields may be written to gpu-tuner.cfg.
+// Only the plugin settings fields may be written to gpu-tuner.cfg.
 $gpuTunerAllowed = array_keys($gpuTunerDefaults);
 foreach (array_keys($_POST) as $key) {
     if (!is_string($key)) {
