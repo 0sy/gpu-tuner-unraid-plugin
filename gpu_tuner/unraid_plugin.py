@@ -19,6 +19,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import socket
 import stat
@@ -90,6 +91,52 @@ def _fchmod(handle, mode):
         pass
 
 
+def _fchown(handle, uid, gid):
+    if os.geteuid() != 0 or uid is None:
+        return
+    try:
+        os.fchown(handle.fileno(), uid, gid)
+    except OSError:
+        pass
+
+
+def _write_bytes_atomic(path, data, mode=0o600, uid=None, gid=None):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            _fchmod(handle, mode)
+            _fchown(handle, uid, gid)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _read_regular_file(path, max_bytes=1024 * 1024):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            data = handle.read(max_bytes + 1)
+        return data if len(data) <= max_bytes else None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def _write_json(path, document, mode):
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
@@ -105,6 +152,129 @@ def _write_json(path, document, mode):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+RUNTIME_UI_DIR = "ui"
+RUNTIME_PERSISTENT_FILES = (
+    "password.hash",
+    "hosts.json",
+    "browser-sessions.json",
+)
+RUNTIME_FILE_LIMIT = 1024 * 1024
+
+
+def runtime_ui_home(run_dir=None):
+    override = os.environ.get("GPU_TUNER_UI_HOME", "").strip()
+    if override:
+        return os.path.abspath(override)
+    return os.path.join(run_dir or DEFAULT_RUN_DIR, RUNTIME_UI_DIR)
+
+
+def _copy_regular_file(src, dst, mode, ui_uid, ui_gid):
+    data = _read_regular_file(src, RUNTIME_FILE_LIMIT)
+    if data is None:
+        return None
+    _write_bytes_atomic(dst, data, mode, ui_uid, ui_gid)
+    _chmod(dst, mode)
+    return data
+
+
+def _copy_ssh_tree(src, dst, ui_uid, ui_gid):
+    if not os.path.isdir(src) or os.path.islink(src):
+        return
+    os.makedirs(dst, mode=0o700, exist_ok=True)
+    _chown(dst, ui_uid, ui_gid)
+    _chmod(dst, 0o700)
+    for root, dirs, files in os.walk(src, followlinks=False):
+        relative = os.path.relpath(root, src)
+        target_root = dst if relative == "." else os.path.join(dst, relative)
+        for name in list(dirs):
+            source_path = os.path.join(root, name)
+            if os.path.islink(source_path):
+                dirs.remove(name)
+                continue
+            target_path = os.path.join(target_root, name)
+            os.makedirs(target_path, mode=0o700, exist_ok=True)
+            _chown(target_path, ui_uid, ui_gid)
+            _chmod(target_path, 0o700)
+        for name in files:
+            source_path = os.path.join(root, name)
+            if os.path.islink(source_path):
+                continue
+            data = _read_regular_file(source_path, RUNTIME_FILE_LIMIT)
+            if data is None:
+                continue
+            target_path = os.path.join(target_root, name)
+            _write_bytes_atomic(target_path, data, 0o600, ui_uid, ui_gid)
+            _chmod(target_path, 0o600)
+
+
+def prepare_ui_runtime(paths, run_dir, ui_uid, ui_gid):
+    """Create a writable runtime HOME for the unprivileged WebUI.
+
+    Unraid's FAT flash mount is not traversable by ``nobody``. Persistent credentials
+    stay on flash and are copied into tmpfs under ``/run/gpu-tuner/ui`` for the WebUI
+    process. Browser sessions are copied back to flash by the root supervisor.
+    """
+    home = runtime_ui_home(run_dir)
+    if os.path.lexists(home):
+        if os.path.islink(home) or not os.path.isdir(home):
+            os.unlink(home)
+        else:
+            shutil.rmtree(home, ignore_errors=True)
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    _chown(home, ui_uid, ui_gid)
+    _chmod(home, 0o700)
+
+    dot_config = os.path.join(home, ".config")
+    config_dir = os.path.join(dot_config, "gpu-tuner")
+    for directory in (dot_config, config_dir):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        _chown(directory, ui_uid, ui_gid)
+        _chmod(directory, 0o700)
+
+    for name in RUNTIME_PERSISTENT_FILES:
+        _copy_regular_file(
+            os.path.join(paths["credential_dir"], name),
+            os.path.join(config_dir, name),
+            0o600,
+            ui_uid,
+            ui_gid,
+        )
+    _copy_ssh_tree(
+        os.path.join(paths["credential_dir"], "ssh"),
+        os.path.join(config_dir, "ssh"),
+        ui_uid,
+        ui_gid,
+    )
+    return home, config_dir
+
+
+def sync_browser_sessions_to_flash(runtime_config, paths, previous):
+    runtime_path = os.path.join(runtime_config, "browser-sessions.json")
+    data = _read_regular_file(runtime_path, 256 * 1024)
+    if data is None or data == previous:
+        return previous
+    flash_path = os.path.join(paths["credential_dir"], "browser-sessions.json")
+    existing = _read_regular_file(flash_path, 256 * 1024)
+    if existing != data:
+        _write_bytes_atomic(flash_path, data, 0o600)
+    return data
+
+
+def sync_password_to_runtime(stored, ui_uid, ui_gid):
+    runtime_config = os.path.join(
+        runtime_ui_home(DEFAULT_RUN_DIR), ".config", "gpu-tuner"
+    )
+    if not os.path.isdir(runtime_config):
+        return
+    _write_bytes_atomic(
+        os.path.join(runtime_config, "password.hash"),
+        (stored + "\n").encode("ascii"),
+        0o600,
+        ui_uid,
+        ui_gid,
+    )
 
 
 def initialize_data(data_dir, ui_uid, ui_gid):
@@ -339,6 +509,12 @@ def set_password(data_dir, password, ui_uid, ui_gid):
             os.unlink(temporary)
     _chown(paths["password"], ui_uid, ui_gid)
     _chmod(paths["password"], 0o600)
+    try:
+        sync_password_to_runtime(stored, ui_uid, ui_gid)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Password saved, but the running WebUI could not be updated: {exc}"
+        ) from None
 
 
 def reset_password(data_dir, ui_user=DEFAULT_UI_USER):
@@ -431,12 +607,19 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     port = int(settings["PORT"])
     lan_ip = detect_lan_ip(settings["LAN_IP"])
 
+    run_dir = os.path.dirname(socket_path) or DEFAULT_RUN_DIR
+    os.makedirs(run_dir, exist_ok=True)
+    _chmod(run_dir, 0o711)
+    runtime_home, runtime_config = prepare_ui_runtime(
+        paths, run_dir, ui_uid, ui_gid
+    )
+
     # The container package used an initial-password variable. The native plugin sets the
     # password through its settings page, so never let an inherited stale value reach children.
     os.environ.pop("GPU_TUNER_INITIAL_PASSWORD", None)
     env = os.environ.copy()
     env.pop("GPU_TUNER_INITIAL_PASSWORD", None)
-    env["HOME"] = paths["ui"]
+    env["HOME"] = runtime_home
     env["GPU_TUNER_BIND"] = "0.0.0.0"
     if lan_ip:
         env["GPU_TUNER_LAN_IP"] = lan_ip
@@ -447,9 +630,6 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     else:
         env.pop("GPU_TUNER_PUBLIC_URL", None)
 
-    run_dir = os.path.dirname(socket_path) or DEFAULT_RUN_DIR
-    os.makedirs(run_dir, exist_ok=True)
-    _chmod(run_dir, 0o711)
     _remove_stale_socket(socket_path)
 
     daemon_cmd = [
@@ -461,7 +641,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     ui_cmd = [
         sys.executable, os.path.join(lib_dir, "gpu-tuner"), "serve",
         "--socket", socket_path,
-        "--hosts", os.path.join(paths["credential_dir"], "hosts.json"),
+        "--hosts", os.path.join(runtime_config, "hosts.json"),
         "--port", str(port),
     ]
 
@@ -486,6 +666,9 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
 
     old_sigterm = signal.signal(signal.SIGTERM, stop)
     old_sigint = signal.signal(signal.SIGINT, stop)
+    session_sync = _read_regular_file(
+        os.path.join(runtime_config, "browser-sessions.json"), 256 * 1024
+    )
     result = 0
     try:
         daemon = subprocess.Popen(daemon_cmd, env=env)
@@ -527,6 +710,12 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
                     result = 1
                     stopping[0] = True
                     break
+            try:
+                session_sync = sync_browser_sessions_to_flash(
+                    runtime_config, paths, session_sync
+                )
+            except OSError as exc:
+                print(f"Supervisor: failed to persist browser sessions: {exc}", flush=True)
             time.sleep(0.5)
     finally:
         stop()
@@ -537,6 +726,10 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
+        try:
+            sync_browser_sessions_to_flash(runtime_config, paths, session_sync)
+        except OSError as exc:
+            print(f"Supervisor: failed to persist browser sessions: {exc}", flush=True)
         _restore_fans(lib_dir)
         signal.signal(signal.SIGTERM, old_sigterm)
         signal.signal(signal.SIGINT, old_sigint)

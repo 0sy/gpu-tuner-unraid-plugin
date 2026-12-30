@@ -181,6 +181,12 @@ command.
 All plugin data is under `/boot/config/plugins/gpu-tuner/` on the Unraid flash drive. Code is
 installed outside this directory in RAM and is recreated on boot.
 
+The unprivileged WebUI cannot traverse Unraid's FAT flash mount, so the supervisor runs it with a
+private HOME at `/run/gpu-tuner/ui`. On start it mirrors `password.hash`, `hosts.json`, `ssh/`
+and `browser-sessions.json` from flash into that runtime directory; remembered-session changes
+are written back to flash by the root supervisor. Session tokens and sign-in nonces are
+ephemeral in the runtime directory.
+
 | Path | Purpose |
 | --- | --- |
 | `gpu-tuner.cfg` | Settings: `PORT`, `PUBLIC_URL`, `LAN_IP` |
@@ -188,13 +194,14 @@ installed outside this directory in RAM and is recreated on boot.
 | `state/state.json` | Saved GPU settings: power limits, fan curves/modes, clock caps |
 | `ui/.config/gpu-tuner/password.hash` | WebUI password hash |
 | `ui/.config/gpu-tuner/browser-sessions.json` | Remembered browser session token digests |
-| `ui/.config/gpu-tuner/token` | Separate desktop authentication token |
+| `ui/.config/gpu-tuner/hosts.json` | Optional remote-machine configuration |
+| `ui/.config/gpu-tuner/ssh/` | Optional SSH key for remote machines |
 | `source-<version>.tar.gz` | Cached source archive used by the plugin manager on boot |
 
 Keep this directory when updating. Do not share it between running systems or publish
 credential files in support requests. The flash drive is FAT, so file permissions are best
-effort on flash; the plugin still creates and validates its own directories and files and the
-WebUI runs as the unprivileged `nobody` account.
+effort on flash; the plugin still creates and validates its own directories and files, and the
+WebUI runs as the unprivileged `nobody` account from its `/run/gpu-tuner/ui` runtime HOME.
 
 ## Updates and backups
 

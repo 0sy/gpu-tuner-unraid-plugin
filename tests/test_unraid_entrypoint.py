@@ -18,7 +18,9 @@ from gpu_tuner.unraid_plugin import (
     load_plugin_settings,
     main,
     parse_ini_text,
+    prepare_ui_runtime,
     set_password,
+    sync_browser_sessions_to_flash,
     validate_existing_state,
     validate_password_file,
     validate_public_url,
@@ -131,6 +133,80 @@ class DataInitializationTests(unittest.TestCase):
         self.assertEqual(
             json.loads(Path(paths["daemon_state"]).read_text()), VALID_STATE
         )
+
+
+class RuntimeUIHomeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = str(Path(self.temp.name) / "data")
+        self.paths = initialize_data(self.data_dir, os.getuid(), os.getgid())
+        self.run_dir = str(Path(self.temp.name) / "run")
+
+    def test_prepare_copies_persistent_files_into_runtime_home(self):
+        credential = Path(self.paths["credential_dir"])
+        (credential / "password.hash").write_text("hash-value\n")
+        (credential / "hosts.json").write_text('{"hosts": []}')
+        (credential / "browser-sessions.json").write_text('[["a","b"]]')
+        (credential / "ssh").mkdir()
+        (credential / "ssh" / "id_ed25519").write_text("private-key")
+
+        home, config = prepare_ui_runtime(
+            self.paths, self.run_dir, os.getuid(), os.getgid()
+        )
+
+        self.assertEqual(home, os.path.join(self.run_dir, "ui"))
+        self.assertEqual(
+            config,
+            os.path.join(self.run_dir, "ui", ".config", "gpu-tuner"),
+        )
+        self.assertFalse(home.startswith(self.data_dir))
+        for name, expected in (
+            ("password.hash", "hash-value\n"),
+            ("hosts.json", '{"hosts": []}'),
+            ("browser-sessions.json", '[["a","b"]]'),
+        ):
+            path = Path(config, name)
+            self.assertEqual(path.read_text(), expected)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(
+            Path(config, "ssh", "id_ed25519").read_text(), "private-key"
+        )
+        self.assertEqual(stat.S_IMODE(Path(home).stat().st_mode), 0o700)
+
+    def test_prepare_removes_stale_runtime_state(self):
+        home, _config = prepare_ui_runtime(
+            self.paths, self.run_dir, os.getuid(), os.getgid()
+        )
+        stale = Path(home, "stale")
+        stale.write_text("old")
+        prepare_ui_runtime(self.paths, self.run_dir, os.getuid(), os.getgid())
+        self.assertFalse(stale.exists())
+
+    def test_browser_sessions_are_persisted_to_flash(self):
+        _home, config = prepare_ui_runtime(
+            self.paths, self.run_dir, os.getuid(), os.getgid()
+        )
+        runtime_file = Path(config, "browser-sessions.json")
+        encoded = '[["' + "a" * 64 + '","' + "b" * 64 + '"]]'
+        runtime_file.write_text(encoded)
+
+        result = sync_browser_sessions_to_flash(config, self.paths, None)
+
+        self.assertEqual(result, encoded.encode())
+        flash_file = Path(self.paths["credential_dir"], "browser-sessions.json")
+        self.assertEqual(flash_file.read_text(), encoded)
+        self.assertEqual(stat.S_IMODE(flash_file.stat().st_mode), 0o600)
+
+    def test_set_password_updates_running_runtime_credential(self):
+        home, config = prepare_ui_runtime(
+            self.paths, self.run_dir, os.getuid(), os.getgid()
+        )
+        with patch.dict(os.environ, {"GPU_TUNER_UI_HOME": home}):
+            set_password(self.data_dir, PASSWORD, os.getuid(), os.getgid())
+        flash_hash = Path(self.paths["password"]).read_text()
+        runtime_hash = Path(config, "password.hash").read_text()
+        self.assertEqual(runtime_hash, flash_hash)
 
 
 class PluginSettingsTests(unittest.TestCase):

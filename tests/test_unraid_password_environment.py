@@ -50,10 +50,17 @@ class PasswordEnvironmentTests(unittest.TestCase):
             def kill(self):
                 self.returncode = -9
 
+        runtime_config = Path(self.temp.name) / "ui" / ".config" / "gpu-tuner"
+
         def fake_popen(command, env=None, **kwargs):
             captured.append({"command": list(command), "env": dict(env or {})})
             if len(captured) == 1:
                 Path(socket_path).write_text("socket")
+            else:
+                runtime_config.mkdir(parents=True, exist_ok=True)
+                (runtime_config / "browser-sessions.json").write_text(
+                    '[["' + "a" * 64 + '","' + "b" * 64 + '"]]'
+                )
             return FakeProcess(len(captured))
 
         config_path = Path(self.temp.name) / "gpu-tuner.cfg"
@@ -85,9 +92,15 @@ class PasswordEnvironmentTests(unittest.TestCase):
             self.assertEqual(
                 child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
             )
+            self.assertEqual(child["env"]["HOME"], str(Path(self.temp.name) / "ui"))
         self.assertEqual(captured[0]["command"][1:2], ["-I"])
         self.assertIn("gpu-tunerd", " ".join(captured[0]["command"]))
         self.assertTrue(any("gpu-tuner" in arg for arg in captured[1]["command"]))
+        self.assertIn(str(runtime_config / "hosts.json"), captured[1]["command"])
+        persisted = (
+            Path(self.data_dir) / "ui/.config/gpu-tuner/browser-sessions.json"
+        )
+        self.assertTrue(persisted.is_file())
 
     def test_set_password_command_reads_only_stdin(self):
         env = os.environ.copy()
