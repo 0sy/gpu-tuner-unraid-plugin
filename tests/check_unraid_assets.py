@@ -166,6 +166,7 @@ def check_page_and_scripts():
         '"$SRC/plugin/emhttp/plugins/gpu-tuner/." "$EMHTTP/"',
         '"$SRC/plugin/rc.d/rc.gpu-tuner" "$RC"',
         '"$SRC/plugin/sbin/gpu-tuner-reset-password" "$RESET_HELPER"',
+        '"$SRC/examples" "$LIB/examples"',
     ):
         require(required in install_script, f"install.sh missing {required!r}")
     rc_script = (ROOT / "plugin/rc.d/rc.gpu-tuner").read_text()

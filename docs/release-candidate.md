@@ -1,6 +1,6 @@
 # Unraid plugin release candidate
 
-Candidate version: `1.3.1-unraid.1-beta.11`, based on upstream GPU Tuner 1.3.1.
+Candidate version: `1.4.0-unraid.1-beta.1`, based on upstream GPU Tuner 1.4.0.
 
 This is a separate native Unraid plugin project; the Docker container version remains in
 `0sy/gpu-tuner-unraid` for existing Community Applications users. The plugin installs code
@@ -34,6 +34,10 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
   up tracked children.
 - The plugin source archive is pinned to the immutable release tag, must be a regular bounded
   file, and archive members are validated before extraction.
+- Upstream GPU Tuner 1.4.0 is merged: Help panel, (i) pop-up explanations, read-only config
+  builder (`/api/config`, `/api/validate-config`), stricter daemon config bounds, and upstream
+  HTTP/body/file-reading hardening. The config builder and help text use the plugin's persistent
+  flash paths and `/etc/rc.d/rc.gpu-tuner` service control.
 - The settings page shows a prominent Open WebUI link at the top using the live listen IP
   and current port, falling back to `PUBLIC_URL`.
 - The native plugin runs directly on the host network; no Docker bridge network or port
@@ -59,7 +63,7 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
 ## Publication steps
 
 1. Push this repository (`0sy/gpu-tuner-unraid-plugin`) and its tagged release
-   `1.3.1-unraid.1-beta.11`.
+   `1.4.0-unraid.1-beta.1`.
 2. Verify the public plugin URL and icon with:
 
    ```bash

@@ -102,6 +102,20 @@ class PasswordEnvironmentTests(unittest.TestCase):
             ui_child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
         )
         self.assertEqual(ui_child["env"]["HOME"], str(Path(self.temp.name) / "ui"))
+        self.assertEqual(
+            ui_child["env"]["GPU_TUNER_HOSTS_DISPLAY_PATH"],
+            str(Path(self.data_dir) / "ui/.config/gpu-tuner/hosts.json"),
+        )
+        self.assertEqual(
+            ui_child["env"]["GPU_TUNER_CONFIG_DISPLAY_PATH"],
+            str(Path(self.data_dir) / "config/config.json"),
+        )
+        self.assertEqual(
+            ui_child["env"]["GPU_TUNER_UI_RESTART_CMD"],
+            "/etc/rc.d/rc.gpu-tuner restart",
+        )
+        self.assertEqual(ui_child["env"]["GPU_TUNER_HOSTS_CHECK_CMD"], "")
+        self.assertEqual(ui_child["env"]["GPU_TUNER_CONFIG_USE_SUDO"], "0")
         self.assertNotEqual(daemon_child["env"]["HOME"], ui_child["env"]["HOME"])
         self.assertIn("gpu-tunerd", " ".join(daemon_child["command"]))
         self.assertTrue(any("gpu-tuner" in arg for arg in ui_child["command"]))

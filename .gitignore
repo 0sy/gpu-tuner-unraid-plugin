@@ -10,3 +10,5 @@ __pycache__/
 config.json
 state.json
 token
+/hosts.json
+/config.json

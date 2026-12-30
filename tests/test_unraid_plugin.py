@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-VERSION = "1.3.1-unraid.1-beta.11"
+VERSION = "1.4.0-unraid.1-beta.1"
 
 
 class ShellSyntaxTests(unittest.TestCase):
@@ -128,6 +128,12 @@ class PluginInstallScriptTests(unittest.TestCase):
             lib / "gpu_tuner/server.py",
             lib / "gpu_tuner/unraid_plugin.py",
             lib / "web/login.html",
+            lib / "web/help.js",
+            lib / "web/config.js",
+            lib / "web/help.en.json",
+            lib / "web/info.en.json",
+            lib / "gpu_tuner/configcheck.py",
+            lib / "examples/hosts.example.json",
             emhttp / "GPUTuner.page",
             emhttp / "default.cfg",
             emhttp / "icon.png",

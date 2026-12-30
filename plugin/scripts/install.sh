@@ -89,6 +89,7 @@ install -m 0755 \
 install -m 0644 "$SRC/pynvml.py" "$SRC/LICENSE" "$LIB/"
 cp -a "$SRC/gpu_tuner" "$LIB/gpu_tuner"
 cp -a "$SRC/web" "$LIB/web"
+cp -a "$SRC/examples" "$LIB/examples"
 find "$LIB" -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 chmod -R a+rX "$LIB"
 

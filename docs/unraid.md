@@ -82,6 +82,13 @@ blank `BIND_IP`, that is the host's detected LAN IP. If no usable IP is availabl
 back to `PUBLIC_URL` when one is configured. The link refreshes automatically when the page
 checks service status.
 
+The WebUI includes the upstream GPU Tuner 1.4.0 **Help** panel, `(i)` explanatory pop-ups and a
+read-only **Config files** builder. The builder can draft and validate `hosts.json` (stored at
+`/boot/config/plugins/gpu-tuner/ui/.config/gpu-tuner/hosts.json`) and the daemon
+`config.json` (stored at `/boot/config/plugins/gpu-tuner/config/config.json`), then shows the
+Unraid commands to install them yourself. It never writes either file from the browser; the
+power budget remains controllable through the normal daemon API.
+
 **Apply** restarts the service only if it is already running. If the service is stopped, the
 new settings are saved and the service stays stopped until you select **Start**.
 

@@ -12,7 +12,7 @@ import time
 
 
 def _digest(value):
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class BrowserSessions:

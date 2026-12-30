@@ -745,6 +745,16 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     ui_env["HOME"] = runtime_home
     ui_env["GPU_TUNER_BIND"] = bind_ip
     ui_env["GPU_TUNER_DESKTOP_AUTH"] = "0"
+    ui_env["GPU_TUNER_HOSTS_DISPLAY_PATH"] = os.path.join(
+        paths["credential_dir"], "hosts.json"
+    )
+    ui_env["GPU_TUNER_CONFIG_DISPLAY_PATH"] = paths["daemon_config"]
+    ui_env["GPU_TUNER_UI_RESTART_CMD"] = "/etc/rc.d/rc.gpu-tuner restart"
+    ui_env["GPU_TUNER_DAEMON_RESTART_CMD"] = "/etc/rc.d/rc.gpu-tuner restart"
+    ui_env["GPU_TUNER_DAEMON_LOG_CMD"] = "tail -n 5 /var/log/gpu-tuner.log"
+    ui_env["GPU_TUNER_HOSTS_CHECK_CMD"] = ""
+    ui_env["GPU_TUNER_CONFIG_USE_SUDO"] = "0"
+    ui_env["GPU_TUNER_CONFIG_DIR_MODE"] = "700"
     if advertised_ip:
         ui_env["GPU_TUNER_LAN_IP"] = advertised_ip
     if settings["PUBLIC_URL"]:

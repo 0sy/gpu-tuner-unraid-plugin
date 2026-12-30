@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
-<!ENTITY version "1.3.1-unraid.1-beta.11">
+<!ENTITY version "1.4.0-unraid.1-beta.1">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -19,6 +19,12 @@
 
 <CHANGES>
 <![CDATA[
+### 1.4.0-unraid.1-beta.1
+
+- Merge upstream GPU Tuner 1.4.0: Help panel, (i) pop-up info, read-only Config files builder, config/hosts validation helpers, stricter daemon config bounds, and upstream HTTP hardening.
+- Adapt the config builder and Help text to the native Unraid plugin: flash config paths, `/etc/rc.d/rc.gpu-tuner` service control, password login, and bundled example/hosts assets.
+- Preserve plugin password login, remembered sessions, Host/Origin and bind/LAN checks, runtime HOME, dedicated service account, atomic state/config writes, and fan-safety behavior.
+
 ### 1.3.1-unraid.1-beta.11
 
 - Run the WebUI as a dedicated `gpu-tuner` service account instead of sharing `nobody`, and fail closed if the account is missing.
@@ -70,7 +76,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.3.1-unraid.1-beta.11"
+VERSION="1.4.0-unraid.1-beta.1"
 ARCHIVE="/boot/config/plugins/gpu-tuner/source-${VERSION}.tar.gz"
 
 if [[ ! -f "$ARCHIVE" || -L "$ARCHIVE" || ! -s "$ARCHIVE" ]]; then
