@@ -1,31 +1,75 @@
-# Unraid beta release
+# Unraid plugin release candidate
 
-First beta image tag: `1.3.1-unraid.1-beta.1`, based on upstream GPU Tuner 1.3.1.
+Candidate version: `1.3.1-unraid.1-beta.4`, based on upstream GPU Tuner 1.3.1.
 
-The fork adds Unraid Docker packaging, persistent appdata, a password login page, independent browser sessions, remembered logins across container recreation, password-reset command and recovery guidance, light/dark mode controls and a Community Applications template. It preserves upstream MIT attribution.
+This is a separate native Unraid plugin project; the Docker container version remains in
+`0sy/gpu-tuner-unraid` for existing Community Applications users. The plugin installs code
+directly on Unraid and manages the root daemon and unprivileged WebUI through
+`/etc/rc.d/rc.gpu-tuner`. It preserves upstream GPU Tuner behavior and the Unraid
+security features: password login, remembered sessions, password reset, Host/Origin checks,
+safe fan restoration on stop/shutdown, persistent flash state and validation of settings.
 
 ## Prepared artifacts
 
-- `container/Dockerfile`: NVIDIA-enabled container image with root daemon and unprivileged WebUI.
-- `templates/gpu-tuner.xml`: Community Applications template pointing to the intended public GHCR image.
-- `ca_profile.xml`: repository metadata.
-- `icon.svg`: vector source; `icon.png`: transparent 256-pixel Unraid icon. Publish both; templates use the PNG.
-- `.github/workflows/tests.yml`: container-based Unraid, installed-image and offline upstream checks.
-- `.github/workflows/publish.yml`: manually dispatched build/test/push pipeline. No automatic publishing on commit or tag creation.
-- `docs/unraid.md`: installation, credential recovery, remembered-login behavior and old-layout migration.
+- `gpu-tuner.plg`: native plugin definition. Downloads and caches the versioned GitHub source
+  archive at `/boot/config/plugins/gpu-tuner/source-<version>.tar.gz`, runs
+  `plugin/scripts/install.sh` on install/boot, and removes plugin files through the installed
+  `remove.sh` (with an inline fallback) on uninstall.
+- `plugin/scripts/install.sh`: installs code to `/usr/local/lib/gpu-tuner/`, the WebUI page to
+  `/usr/local/emhttp/plugins/gpu-tuner/`, the service script, reset helper and shutdown hook;
+  preserves persistent settings and state on flash.
+- `plugin/scripts/remove.sh`: removes installed files and cached archives while keeping
+  `/boot/config/plugins/gpu-tuner/` for a later reinstall.
+- `plugin/emhttp/plugins/gpu-tuner/GPUTuner.page`, `include/update.php`, `include/exec.php`,
+  `scripts/apply`: settings page with service status/start/stop/restart, validated settings,
+  password setting and log viewing.
+- `gpu_tuner/unraid_plugin.py` and `gpu-tuner-unraid`: native supervisor, data initialization,
+  settings/password CLI helpers and validation.
+- `plugin/rc.d/rc.gpu-tuner`, `plugin/sbin/gpu-tuner-reset-password`, `event/started` and
+  `event/stopping_svcs`: service control, terminal recovery command and Unraid lifecycle hooks.
+- `icon.svg`: vector source; `icon.png`: transparent 256-pixel Unraid icon installed by the
+  plugin for the page and plugin manager.
+- `pynvml.py`: vendored `nvidia-ml-py` module so the system Python works on Unraid without pip.
+- `.github/workflows/tests.yml`: native Python/plugin tests, PHP include/endpoint tests, shell
+  syntax checks, plugin asset validation and offline upstream checks. No Docker build is
+  required.
+- `docs/unraid.md`: native installation, settings, networking, password recovery, persistent
+  data and troubleshooting.
 
-## Publication status
+## Publication steps
 
-Published beta `1.3.1-unraid.1-beta.1` and `latest` from commit `a9ba5116ddc49ee22e3d7dd9ebc7468684e4abbe`. CI and publication succeeded. Both tags were pulled anonymously and resolve to `sha256:d636c8ed68ca7316cdcd7cb80b3ca9b9e3582685767779067579bc84b81a128a`. The downloaded image passed first-run/login/reset checks, and public PNG/template/profile verification passed.
+1. Push this repository (`0sy/gpu-tuner-unraid-plugin`) and its tagged release
+   `1.3.1-unraid.1-beta.4`.
+2. Verify the public plugin URL and icon with:
 
-## Remaining distribution steps
+   ```bash
+   python3 tests/check_unraid_assets.py --public
+   ```
 
-1. Push the documentation update and local Git release tag.
-2. Submit `https://github.com/0sy/gpu-tuner-unraid` through the Community Applications portal.
-3. Run portal Validate and Scan, resolve any findings, and submit the beta listing for review.
-
-The local template is installed at `/boot/config/plugins/dockerMan/templates-user/my-gpu-tuner-ca-test.xml`. Its mandatory initial-password field is intentionally empty. Set it in the Unraid form before Apply. After successful login, remove the variable entirely in Advanced View and Apply again; an empty required field cannot be saved. The preview `gpu-tuner-install-test` and older development controller remain stopped; the user-installed `gpu-tuner-ca-test` is the active controller.
+3. Install from `https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/gpu-tuner.plg`
+   on Unraid and confirm Settings → GPU Tuner, password setup/login/remember/reset, service
+   start/stop/restart, settings validation, flash persistence across reboot, and fan restoration
+   on shutdown.
+4. Update the plugin listing/Community Applications metadata for the native plugin URL.
 
 ## Local release checks
 
-The old-layout migration copy passed a live GPU-daemon startup while preserving original data. The 130 offline daemon/fleet/demo tests passed after aligning fan-mode fixtures with the existing Unraid default. The installed-image first-run/reset smoke check passed, including private root-owned appdata parents. All 62 Unraid regression tests passed, covering authentication, renamed-container recovery commands and password input validation (192 automated tests total). See `docs/unraid.md` for exact results and remaining manual checks.
+Run the native regression suite:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_unraid_*.py' -v
+python3 tests/check_unraid_assets.py
+tests/gpu-tuner-test.sh
+bash -n plugin/scripts/install.sh plugin/scripts/remove.sh plugin/rc.d/rc.gpu-tuner \
+  plugin/sbin/gpu-tuner-reset-password \
+  plugin/emhttp/plugins/gpu-tuner/scripts/apply \
+  plugin/emhttp/plugins/gpu-tuner/event/started \
+  plugin/emhttp/plugins/gpu-tuner/event/stopping_svcs
+php -l plugin/emhttp/plugins/gpu-tuner/include/update.php
+php -l plugin/emhttp/plugins/gpu-tuner/include/exec.php
+php -l plugin/emhttp/plugins/gpu-tuner/GPUTuner.page
+```
+
+The PHP tests require `php` locally; they are skipped when PHP is unavailable. The installer
+tests use `GPU_TUNER_INSTALL_ROOT` and do not touch the host filesystem. Before release, repeat
+the manual Unraid checks listed above on a test system with the NVIDIA Driver plugin installed.

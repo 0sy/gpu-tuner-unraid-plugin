@@ -246,17 +246,19 @@ class LoginPageRoutingTests(unittest.TestCase):
             status, _, _ = self.get("/login")
         self.assertEqual(status, 401)
 
-    def test_reset_command_uses_unraid_container_name(self):
-        with patch.dict(os.environ, {"HOST_CONTAINERNAME": "gpu-tuner-install-test"}):
-            status, _, body = self.get("/login")
+    def test_reset_command_is_native_plugin_helper(self):
+        status, _, body = self.get("/login")
         self.assertEqual(status, 200)
-        self.assertIn(b"docker exec -it gpu-tuner-install-test python", body)
+        self.assertIn(b"gpu-tuner-reset-password", body)
+        self.assertNotIn(b"docker exec", body)
+        self.assertNotIn(b"gpu-tuner-entrypoint", body)
 
-    def test_reset_command_rejects_unsafe_container_name(self):
+    def test_container_environment_does_not_alter_reset_command(self):
         with patch.dict(os.environ, {"HOST_CONTAINERNAME": "bad;command"}):
             _, _, body = self.get("/login")
-        self.assertIn(b"docker exec -it gpu-tuner python", body)
+        self.assertIn(b"gpu-tuner-reset-password", body)
         self.assertNotIn(b"bad;command", body)
+        self.assertNotIn(b"docker exec", body)
 
 
 class LogoutTests(unittest.TestCase):

@@ -1,8 +1,10 @@
 # GPU Tuner for Unraid
 
-Unraid packaging of [willboyden/gpu-tuner](https://github.com/willboyden/gpu-tuner), maintained in [0sy/gpu-tuner-unraid](https://github.com/0sy/gpu-tuner-unraid).
+Native Unraid plugin adaptation of [willboyden/gpu-tuner](https://github.com/willboyden/gpu-tuner), maintained in [0sy/gpu-tuner-unraid-plugin](https://github.com/0sy/gpu-tuner-unraid-plugin).
 
-**Beta release:** `ghcr.io/0sy/gpu-tuner-unraid:latest` is publicly available and currently points to `1.3.1-unraid.1-beta.3`. Anonymous image pulls and installed-image login/reset checks passed. Added to Community Applications on 31 October 2026.
+The Docker container version remains available in [0sy/gpu-tuner-unraid](https://github.com/0sy/gpu-tuner-unraid). Do not install or run both versions at the same time; they control the same GPUs and default to port `8765`.
+
+**Beta release:** `1.3.1-unraid.1-beta.4` is a native Unraid plugin (no Docker container). Install `https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/gpu-tuner.plg` from **Plugins → Install Plugin**. Code is installed directly on Unraid and persistent settings/state remain under `/boot/config/plugins/gpu-tuner/`.
 
 Start with the [Unraid installation and operation guide](docs/unraid.md). (the Linux/systemd instructions below are upstream documentation and are not the Unraid installation procedure).
 

@@ -37,7 +37,7 @@ form.addEventListener('submit', async event => {
     if (response.status === 429) {
       error.textContent = 'Too many sign-in attempts. Please wait a minute and try again.';
     } else if (response.status === 503) {
-      error.textContent = 'Password authentication is unavailable. Check the container configuration.';
+      error.textContent = 'Password authentication is unavailable. Check the GPU Tuner plugin settings.';
     } else if (response.status === 401) {
       error.textContent = 'Incorrect password.';
     } else {

@@ -1,4 +1,4 @@
-"""Password hashing for container-based GPU Tuner authentication."""
+"""Password hashing for GPU Tuner WebUI authentication."""
 
 import hashlib
 import hmac

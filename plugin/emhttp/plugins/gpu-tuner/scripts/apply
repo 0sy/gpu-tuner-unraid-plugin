@@ -1,0 +1,14 @@
+#!/bin/bash
+# Apply settings changed through the Unraid settings page.
+# update.php runs this after saving gpu-tuner.cfg.  Restart only a running service so a stopped
+# service stays stopped (the user can start it explicitly from the page).
+set -u
+
+RC="/etc/rc.d/rc.gpu-tuner"
+
+if [[ -x "$RC" ]] && "$RC" status >/dev/null 2>&1; then
+    echo "GPU Tuner: settings saved; restarting service."
+    exec "$RC" restart
+fi
+
+echo "GPU Tuner: settings saved. Service is stopped; start it to apply networking changes."

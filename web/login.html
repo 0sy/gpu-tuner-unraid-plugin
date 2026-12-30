@@ -50,8 +50,8 @@
       <p>Open Terminal in Unraid and run this command. Enter and confirm a new password when prompted.</p>
       <label for="reset-command">Password reset command</label>
       <input id="reset-command" type="text" readonly spellcheck="false"
-             value="docker exec -it gpu-tuner python /usr/local/bin/gpu-tuner-entrypoint --reset-password">
-      <p class="sub">Replace gpu-tuner with your container name if different. No restart is needed.</p>
+             value="gpu-tuner-reset-password">
+      <p class="sub">Run this in the Unraid Terminal. No service restart is needed.</p>
       <button id="copy-reset" class="ghost" type="button">Copy command</button>
       <p id="copy-status" role="status" aria-live="polite"></p>
     </details>

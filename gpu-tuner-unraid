@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+# gpu-tuner-unraid: Unraid plugin supervisor, data initialization and password helpers.
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from gpu_tuner.unraid_plugin import main  # noqa: E402
+
+sys.exit(main())

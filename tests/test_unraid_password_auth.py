@@ -1,4 +1,4 @@
-"""Tests for container WebUI password hashing and validation."""
+"""Tests for GPU Tuner WebUI password hashing and validation."""
 
 import unittest
 

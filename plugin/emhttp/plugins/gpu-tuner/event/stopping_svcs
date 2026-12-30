@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stop GPU Tuner during shutdown so the supervisor can restore driver fan control.
+if [[ -x /etc/rc.d/rc.gpu-tuner ]]; then
+    /etc/rc.d/rc.gpu-tuner stop >/dev/null 2>&1 || true
+fi

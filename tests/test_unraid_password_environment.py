@@ -1,76 +1,139 @@
-"""Verify the initial password is removed before child processes launch."""
+"""Verify the native plugin never leaks the password and accepts it only on stdin."""
 
+import json
 import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+from gpu_tuner.password_auth import verify_password
+from gpu_tuner import unraid_plugin
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "gpu-tuner-unraid"
+PASSWORD = "Example-Strong-Password-123"
 
 
 class PasswordEnvironmentTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = str(Path(self.temp.name) / "data")
 
-    def test_password_removed_after_initialization(self):
-        from pathlib import Path
+    def test_supervisor_removes_initial_password_from_environment_and_children(self):
+        socket_path = str(Path(self.temp.name) / "control.sock")
+        captured = []
 
-        source = Path("container/entrypoint.py").read_text()
+        class FakeProcess:
+            def __init__(self, pid):
+                self.pid = pid
+                self.returncode = None
 
-        # Check the actual startup sequence without executing the supervisor.
-        start = source.index("def main():")
-        end = source.index("    validate_existing_state()", start)
-        startup = source[start:end]
+            def poll(self):
+                # The daemon stays up; the UI exits so the supervisor shuts down after
+                # capturing both child environments.
+                if self.pid == 2:
+                    self.returncode = 1
+                    return 1
+                return None
 
-        self.assertIn("initialize_password()", startup)
-        self.assertIn(
-            'os.environ.pop("GPU_TUNER_INITIAL_PASSWORD", None)',
-            startup,
+            def terminate(self):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.returncode = -9
+
+        def fake_popen(command, env=None, **kwargs):
+            captured.append({"command": list(command), "env": dict(env or {})})
+            if len(captured) == 1:
+                Path(socket_path).write_text("socket")
+            return FakeProcess(len(captured))
+
+        config_path = Path(self.temp.name) / "gpu-tuner.cfg"
+        config_path.write_text(
+            'PORT="8765"\nPUBLIC_URL="https://gpu-tuner.example.com"\nLAN_IP="192.168.1.20"\n'
+        )
+        with patch.dict(
+            os.environ,
+            {"GPU_TUNER_INITIAL_PASSWORD": "Example-Old-Initial-Password-123"},
+        ), patch.object(unraid_plugin, "resolve_ui_account", return_value=(os.getuid(), os.getgid())), \
+             patch.object(unraid_plugin, "detect_lan_ip", return_value="192.168.1.20"), \
+             patch.object(unraid_plugin, "_restore_fans"), \
+             patch.object(unraid_plugin.subprocess, "Popen", side_effect=fake_popen), \
+             patch.object(unraid_plugin.time, "sleep"):
+            result = unraid_plugin.supervise(
+                self.data_dir,
+                str(config_path),
+                str(ROOT),
+                socket_path,
+            )
+            self.assertNotIn("GPU_TUNER_INITIAL_PASSWORD", os.environ)
+
+        self.assertEqual(result, 1)
+        self.assertEqual(len(captured), 2)
+        for child in captured:
+            self.assertNotIn("GPU_TUNER_INITIAL_PASSWORD", child["env"])
+            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "0.0.0.0")
+            self.assertEqual(child["env"]["GPU_TUNER_LAN_IP"], "192.168.1.20")
+            self.assertEqual(
+                child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
+            )
+        self.assertEqual(captured[0]["command"][1:2], ["-I"])
+        self.assertIn("gpu-tunerd", " ".join(captured[0]["command"]))
+        self.assertTrue(any("gpu-tuner" in arg for arg in captured[1]["command"]))
+
+    def test_set_password_command_reads_only_stdin(self):
+        env = os.environ.copy()
+        env["GPU_TUNER_INITIAL_PASSWORD"] = "Example-Old-Initial-Password-123"
+        result = subprocess.run(
+            [sys.executable, "-I", str(HELPER), "--data", self.data_dir, "set-password"],
+            input=PASSWORD,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(PASSWORD, result.stdout)
+        self.assertNotIn(PASSWORD, result.stderr)
+
+        stored = Path(
+            self.data_dir, "ui", ".config", "gpu-tuner", "password.hash"
+        ).read_text().strip()
+        self.assertNotIn(PASSWORD, stored)
+        self.assertTrue(verify_password(PASSWORD, stored))
+
+    def test_set_password_rejects_invalid_password_without_writing(self):
+        result = subprocess.run(
+            [sys.executable, "-I", str(HELPER), "--data", self.data_dir, "set-password"],
+            input="short",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("short", result.stdout)
+        self.assertFalse(
+            Path(self.data_dir, "ui", ".config", "gpu-tuner", "password.hash").exists()
         )
 
-        namespace = {
-            "os": os,
-            "initialize_data": lambda: None,
-            "initialize_password": lambda: None,
-        }
-
-        with patch.dict(
-            os.environ,
-            {"GPU_TUNER_INITIAL_PASSWORD": "Example-Strong-Password-123"},
-        ):
-            exec(startup + "\n", namespace)
-            namespace["main"]()
-
-            self.assertNotIn(
-                "GPU_TUNER_INITIAL_PASSWORD",
-                os.environ,
-            )
-
-    def test_password_removed_even_if_initialization_fails(self):
-        from pathlib import Path
-
-        source = Path("container/entrypoint.py").read_text()
-        start = source.index("def main():")
-        end = source.index("    validate_existing_state()", start)
-        startup = source[start:end]
-
-        def fail():
-            raise RuntimeError("Initialization failed")
-
-        namespace = {
-            "os": os,
-            "initialize_data": lambda: None,
-            "initialize_password": fail,
-        }
-
-        with patch.dict(
-            os.environ,
-            {"GPU_TUNER_INITIAL_PASSWORD": "Example-Strong-Password-123"},
-        ):
-            exec(startup + "\n", namespace)
-
-            with self.assertRaises(RuntimeError):
-                namespace["main"]()
-
-            self.assertNotIn(
-                "GPU_TUNER_INITIAL_PASSWORD",
-                os.environ,
-            )
+    def test_reset_password_requires_interactive_terminal(self):
+        result = subprocess.run(
+            [sys.executable, "-I", str(HELPER), "--data", self.data_dir, "reset-password"],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("interactive terminal", result.stderr)
 
 
 if __name__ == "__main__":

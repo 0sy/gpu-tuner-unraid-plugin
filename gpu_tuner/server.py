@@ -271,14 +271,7 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
 
         def _static_body(self, name):
             with open(os.path.join(WEB, name), "rb") as f:
-                body = f.read()
-            if name == "login.html":
-                container = os.environ.get("HOST_CONTAINERNAME", "gpu-tuner")
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", container):
-                    container = "gpu-tuner"
-                body = body.replace(b"docker exec -it gpu-tuner ",
-                                    f"docker exec -it {container} ".encode("ascii"))
-            return body
+                return f.read()
 
         def do_GET(self):
             if not self._gate():

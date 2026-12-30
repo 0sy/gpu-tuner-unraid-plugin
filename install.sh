@@ -83,7 +83,7 @@ unit_state() {   # "enabled active" style summary for an old unit, "absent" if n
 log "Preflight"
 command -v nvidia-smi >/dev/null || die "nvidia-smi not found"
 [[ -x /usr/bin/python3 ]] || die "/usr/bin/python3 missing (the daemon runs on the system python)"
-/usr/bin/python3 -I -c 'import pynvml' 2>/dev/null \
+/usr/bin/python3 -I -c 'import sys; sys.path.append(sys.argv[1]); import pynvml' "$HERE" 2>/dev/null \
     || die "the system python cannot import pynvml (apt install python3-pynvml); the daemon runs as root with -I and sees no user site-packages"
 for f in gpu-tunerd gpu-tuner gpu_tuner/safety.py gpu_tuner/nvml.py gpu_tuner/daemon.py gpu_tuner/server.py \
          gpu_tuner/node.py gpu_tuner/proto.py gpu_tuner/hosts.py gpu_tuner/hub.py gpu_tuner/cli.py \
@@ -96,10 +96,12 @@ done
 # An older distro pynvml can lack a setter; the daemon then reports that control as refused by the
 # driver rather than crashing, but say so up front instead of leaving it to be discovered.
 MISSING=$(/usr/bin/python3 -I -c '
+import sys
+sys.path.append(sys.argv[1])
 import pynvml
 need = ("nvmlDeviceSetPowerManagementLimit", "nvmlDeviceSetFanSpeed_v2", "nvmlDeviceSetDefaultFanSpeed_v2",
         "nvmlDeviceSetGpuLockedClocks", "nvmlDeviceResetGpuLockedClocks", "nvmlDeviceSetPersistenceMode")
-print(" ".join(n for n in need if not hasattr(pynvml, n)))') || die "pynvml symbol check failed"
+print(" ".join(n for n in need if not hasattr(pynvml, n)))' "$HERE") || die "pynvml symbol check failed"
 if [[ -n $MISSING ]]; then
     step "WARNING: this pynvml has no $MISSING — those controls will be refused on this machine (a newer nvidia-ml-py fixes it)"
 fi
@@ -110,6 +112,7 @@ install_code() {
     root install -d -m 755 "$LIB" "$LIB/gpu_tuner"
     root install -m 755 "$HERE/gpu-tunerd" "$LIB/gpu-tunerd"
     root install -m 755 "$HERE/gpu-tuner" "$LIB/gpu-tuner"
+    root install -m 644 "$HERE/pynvml.py" "$LIB/pynvml.py"
     for f in "$HERE"/gpu_tuner/*.py; do root install -m 644 "$f" "$LIB/gpu_tuner/$(basename "$f")"; done
 }
 

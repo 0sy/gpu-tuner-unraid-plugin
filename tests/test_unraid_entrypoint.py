@@ -1,86 +1,296 @@
-"""Tests for Unraid container initialization and state protection."""
+"""Tests for the native Unraid plugin runtime: data, settings, state and passwords."""
 
-import importlib.util
+import io
 import json
+import os
+import stat
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from gpu_tuner.password_auth import verify_password
+from gpu_tuner.unraid_plugin import (
+    data_paths,
+    detect_lan_ip,
+    initialize_data,
+    load_plugin_settings,
+    main,
+    parse_ini_text,
+    set_password,
+    validate_existing_state,
+    validate_password_file,
+    validate_public_url,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
-ENTRYPOINT = ROOT / "container" / "entrypoint.py"
 
-
-def load_entrypoint():
-    loader = SourceFileLoader("unraid_entrypoint", str(ENTRYPOINT))
-    spec = importlib.util.spec_from_loader("unraid_entrypoint", loader)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+VALID_STATE = {
+    "version": 1,
+    "gpus": {
+        "GPU-TEST-ONLY": {
+            "power_w": 130,
+            "clock_cap_mhz": None,
+            "fan": {
+                "mode": "auto",
+                "curve": [[40, 40], [80, 100]],
+                "manual_pct": 60,
+            },
+        }
+    },
+}
+PASSWORD = "Example-Strong-Password-123"
 
 
 class StateValidationTests(unittest.TestCase):
     def setUp(self):
-        self.module = load_entrypoint()
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "state.json"
-
-        self.valid = {
-            "version": 1,
-            "gpus": {
-                "GPU-TEST-ONLY": {
-                    "power_w": 130,
-                    "clock_cap_mhz": None,
-                    "fan": {
-                        "mode": "auto",
-                        "curve": [[40, 40], [80, 100]],
-                        "manual_pct": 60,
-                    },
-                }
-            },
-        }
+        self.data_dir = Path(self.temp.name) / "data"
+        paths = data_paths(str(self.data_dir))
+        Path(paths["state"]).mkdir(parents=True)
+        self.path = Path(paths["daemon_state"])
 
     def validate(self, data):
         self.path.write_text(json.dumps(data))
-        with patch("builtins.open", wraps=open):
-            # The entrypoint currently uses a fixed /data path.
-            # Replace only the state path in the function's code for testing.
-            source = (
-                ENTRYPOINT.read_text()
-                .replace(
-                    'path = "/data/state/state.json"',
-                    f'path = {str(self.path)!r}',
-                    1,
-                )
-            )
-            namespace = {"__name__": "unraid_test"}
-            exec(compile(source, str(ENTRYPOINT), "exec"), namespace)
-            namespace["validate_existing_state"]()
+        validate_existing_state(str(self.data_dir))
 
     def test_valid_state(self):
-        self.validate(self.valid)
+        self.validate(VALID_STATE)
+
+    def test_missing_state_is_allowed(self):
+        self.path.unlink(missing_ok=True)
+        validate_existing_state(str(self.data_dir))
 
     def test_invalid_top_level_structure(self):
         with self.assertRaises(RuntimeError):
             self.validate({"version": 1, "gpus": []})
 
-    def test_invalid_gpu_power(self):
-        self.valid["gpus"]["GPU-TEST-ONLY"]["power_w"] = -10
+    def test_invalid_version(self):
         with self.assertRaises(RuntimeError):
-            self.validate(self.valid)
+            self.validate({"version": 2, "gpus": {}})
+
+    def test_invalid_gpu_power(self):
+        invalid = json.loads(json.dumps(VALID_STATE))
+        invalid["gpus"]["GPU-TEST-ONLY"]["power_w"] = -10
+        with self.assertRaises(RuntimeError):
+            self.validate(invalid)
+
+    def test_invalid_clock_cap(self):
+        invalid = json.loads(json.dumps(VALID_STATE))
+        invalid["gpus"]["GPU-TEST-ONLY"]["clock_cap_mhz"] = 0
+        with self.assertRaises(RuntimeError):
+            self.validate(invalid)
 
     def test_invalid_fan_mode(self):
-        self.valid["gpus"]["GPU-TEST-ONLY"]["fan"]["mode"] = "unsafe"
+        invalid = json.loads(json.dumps(VALID_STATE))
+        invalid["gpus"]["GPU-TEST-ONLY"]["fan"]["mode"] = "unsafe"
         with self.assertRaises(RuntimeError):
-            self.validate(self.valid)
+            self.validate(invalid)
 
     def test_invalid_curve_point(self):
-        self.valid["gpus"]["GPU-TEST-ONLY"]["fan"]["curve"] = [[40, "fast"]]
+        invalid = json.loads(json.dumps(VALID_STATE))
+        invalid["gpus"]["GPU-TEST-ONLY"]["fan"]["curve"] = [[40, "fast"]]
         with self.assertRaises(RuntimeError):
-            self.validate(self.valid)
+            self.validate(invalid)
+
+    def test_invalid_manual_pct(self):
+        invalid = json.loads(json.dumps(VALID_STATE))
+        invalid["gpus"]["GPU-TEST-ONLY"]["fan"]["manual_pct"] = 101
+        with self.assertRaises(RuntimeError):
+            self.validate(invalid)
+
+
+class DataInitializationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = str(Path(self.temp.name) / "data")
+
+    def test_initializes_directories_and_config(self):
+        paths = initialize_data(self.data_dir, os.getuid(), os.getgid())
+        for key in ("root", "config", "state", "ui", "credential_dir"):
+            self.assertTrue(Path(paths[key]).is_dir(), key)
+        config = json.loads(Path(paths["daemon_config"]).read_text())
+        self.assertEqual(config["allowed_uid"], os.getuid())
+        self.assertIsNone(config["gpu_budget_w"])
+        self.assertEqual(config["interval_s"], 2.0)
+
+    def test_preserves_existing_config_and_syncs_allowed_uid(self):
+        paths = initialize_data(self.data_dir, 1001, 1001)
+        config_path = Path(paths["daemon_config"])
+        config = json.loads(config_path.read_text())
+        config["gpu_budget_w"] = 450
+        config_path.write_text(json.dumps(config))
+        Path(paths["daemon_state"]).write_text(json.dumps(VALID_STATE))
+
+        paths = initialize_data(self.data_dir, 1002, 1002)
+        updated = json.loads(Path(paths["daemon_config"]).read_text())
+        self.assertEqual(updated["allowed_uid"], 1002)
+        self.assertEqual(updated["gpu_budget_w"], 450)
+        self.assertEqual(
+            json.loads(Path(paths["daemon_state"]).read_text()), VALID_STATE
+        )
+
+
+class PluginSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.cfg = Path(self.temp.name) / "gpu-tuner.cfg"
+
+    def test_parse_ini_text(self):
+        values = parse_ini_text(
+            '# comment\nPORT="08765"\nPUBLIC_URL=\nLAN_IP="192.168.1.5"\n'
+            'ignored-key="x"\nnot-a-line\n'
+        )
+        self.assertEqual(values["PORT"], "08765")
+        self.assertEqual(values["PUBLIC_URL"], "")
+        self.assertEqual(values["LAN_IP"], "192.168.1.5")
+        self.assertNotIn("ignored-key", values)
+
+    def test_defaults_when_file_missing(self):
+        self.assertEqual(
+            load_plugin_settings(str(self.cfg)),
+            {"PORT": "8765", "PUBLIC_URL": "", "LAN_IP": ""},
+        )
+
+    def test_valid_settings_are_canonicalized(self):
+        self.cfg.write_text(
+            'PORT="08765"\n'
+            'PUBLIC_URL="https://gpu-tuner.example.com"\n'
+            'LAN_IP="192.168.1.20"\n'
+        )
+        self.assertEqual(
+            load_plugin_settings(str(self.cfg)),
+            {
+                "PORT": "8765",
+                "PUBLIC_URL": "https://gpu-tuner.example.com",
+                "LAN_IP": "192.168.1.20",
+            },
+        )
+
+    def test_invalid_port_rejected(self):
+        for value in ("80", "70000", "abc", "123456", ""):
+            with self.subTest(value=value):
+                self.cfg.write_text(f'PORT="{value}"\n')
+                with self.assertRaises(RuntimeError):
+                    load_plugin_settings(str(self.cfg))
+
+    def test_invalid_public_url_rejected(self):
+        for value in (
+            "ftp://example.com",
+            "http://example.com/path",
+            "http://user:pass@example.com",
+            "http://example.com/?q=1",
+        ):
+            with self.subTest(value=value):
+                self.cfg.write_text(f'PORT="8765"\nPUBLIC_URL="{value}"\n')
+                with self.assertRaises(RuntimeError):
+                    load_plugin_settings(str(self.cfg))
+
+    def test_invalid_lan_ip_rejected(self):
+        for value in ("not-an-ip", "999.1.1.1", "2001:db8::1"):
+            with self.subTest(value=value):
+                self.cfg.write_text(f'PORT="8765"\nLAN_IP="{value}"\n')
+                with self.assertRaises(RuntimeError):
+                    load_plugin_settings(str(self.cfg))
+
+    def test_validate_public_url(self):
+        self.assertEqual(validate_public_url(""), "")
+        self.assertEqual(
+            validate_public_url("http://192.168.1.10:18765"),
+            "http://192.168.1.10:18765",
+        )
+        with self.assertRaises(ValueError):
+            validate_public_url("http://192.168.1.10:18765/extra")
+
+    def test_detect_lan_ip_uses_configured_address(self):
+        self.assertEqual(detect_lan_ip("192.168.1.50"), "192.168.1.50")
+
+
+class PasswordTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = str(Path(self.temp.name) / "data")
+        self.paths = initialize_data(self.data_dir, os.getuid(), os.getgid())
+        self.hash_path = Path(self.paths["password"])
+
+    def test_missing_password_file(self):
+        self.assertFalse(validate_password_file(self.data_dir))
+
+    def test_set_password_hashes_without_plaintext(self):
+        set_password(self.data_dir, PASSWORD, os.getuid(), os.getgid())
+        self.assertTrue(validate_password_file(self.data_dir))
+        stored = self.hash_path.read_text().strip()
+        self.assertNotIn(PASSWORD, stored)
+        self.assertTrue(verify_password(PASSWORD, stored))
+        self.assertFalse(verify_password("Wrong-Password-123", stored))
+        self.assertEqual(stat.S_IMODE(self.hash_path.stat().st_mode), 0o600)
+
+    def test_invalid_password_does_not_replace_existing_hash(self):
+        set_password(self.data_dir, PASSWORD, os.getuid(), os.getgid())
+        original = self.hash_path.read_text()
+        for value in ("short", "has\x00nul" + "x" * 20):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    set_password(self.data_dir, value, os.getuid(), os.getgid())
+                self.assertEqual(self.hash_path.read_text(), original)
+
+    def test_invalid_stored_hash_rejected(self):
+        self.hash_path.write_text("not-a-hash\n")
+        with self.assertRaises(RuntimeError):
+            validate_password_file(self.data_dir)
+
+    def test_symlink_password_file_rejected(self):
+        target = Path(self.temp.name) / "outside"
+        target.write_text("x")
+        self.hash_path.symlink_to(target)
+        with self.assertRaises(RuntimeError):
+            validate_password_file(self.data_dir)
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = str(Path(self.temp.name) / "data")
+
+    def run_cli(self, *args):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(["--data", self.data_dir, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_init_and_validate_state(self):
+        code, out, _ = self.run_cli("init")
+        self.assertEqual(code, 0)
+        self.assertIn("initialized", out)
+        code, _, _ = self.run_cli("validate-state")
+        self.assertEqual(code, 0)
+        Path(data_paths(self.data_dir)["daemon_state"]).write_text("{bad")
+        code, _, err = self.run_cli("validate-state")
+        self.assertEqual(code, 1)
+        self.assertIn("gpu-tuner-unraid:", err)
+
+    def test_validate_url_command(self):
+        code, _, _ = self.run_cli("validate-url", "http://192.168.1.10:8765")
+        self.assertEqual(code, 0)
+        code, _, err = self.run_cli("validate-url", "http://example.com/path")
+        self.assertEqual(code, 1)
+        self.assertIn("Invalid GPU_TUNER_PUBLIC_URL", err)
+
+    def test_validate_url_reads_stdin(self):
+        with patch("sys.stdin", io.StringIO("https://gpu-tuner.example.com\n")):
+            code, _, _ = self.run_cli("validate-url")
+        self.assertEqual(code, 0)
+
+    def test_detect_ip_command(self):
+        code, out, _ = self.run_cli("detect-ip")
+        self.assertEqual(code, 0)
+        self.assertIsInstance(out, str)
 
 
 if __name__ == "__main__":

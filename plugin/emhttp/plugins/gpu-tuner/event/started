@@ -1,0 +1,5 @@
+#!/bin/bash
+# Start GPU Tuner when the array starts (also retries after late driver initialization).
+if [[ -x /etc/rc.d/rc.gpu-tuner ]]; then
+    /etc/rc.d/rc.gpu-tuner start >/dev/null 2>&1 || true
+fi

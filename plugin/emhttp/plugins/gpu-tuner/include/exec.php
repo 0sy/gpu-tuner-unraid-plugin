@@ -1,0 +1,186 @@
+<?php
+/*
+ * JSON endpoint for the GPU Tuner settings page.
+ *
+ * POST only, protected by Unraid's WebGUI CSRF token.  It never accepts file paths or shell
+ * fragments from the request and starts helper processes with argument arrays.
+ */
+
+$gpuTunerHelper = defined('GPU_TUNER_UNRAID_HELPER')
+    ? GPU_TUNER_UNRAID_HELPER
+    : '/usr/local/lib/gpu-tuner/gpu-tuner-unraid';
+$gpuTunerDataDir = defined('GPU_TUNER_DATA_DIR')
+    ? GPU_TUNER_DATA_DIR
+    : '/boot/config/plugins/gpu-tuner';
+$gpuTunerRcScript = defined('GPU_TUNER_RC_SCRIPT')
+    ? GPU_TUNER_RC_SCRIPT
+    : '/etc/rc.d/rc.gpu-tuner';
+$gpuTunerLogFile = defined('GPU_TUNER_LOG_FILE')
+    ? GPU_TUNER_LOG_FILE
+    : '/var/log/gpu-tuner.log';
+$gpuTunerVarIni = defined('GPU_TUNER_VAR_INI')
+    ? GPU_TUNER_VAR_INI
+    : '/var/local/emhttp/var.ini';
+
+if (!function_exists('gpu_tuner_exec_json')) {
+    function gpu_tuner_exec_json($status, $payload)
+    {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        header('X-Content-Type-Options: nosniff');
+        echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
+}
+
+if (!function_exists('gpu_tuner_exec_csrf_token')) {
+    function gpu_tuner_exec_csrf_token($path)
+    {
+        $raw = @file_get_contents($path);
+        if (!is_string($raw)) {
+            return null;
+        }
+        if (preg_match('/^\s*csrf_token\s*=\s*"([^"]*)"\s*$/m', $raw, $match)) {
+            return $match[1];
+        }
+        if (preg_match("/^\s*csrf_token\s*=\s*'([^']*)'\s*$/m", $raw, $match)) {
+            return $match[1];
+        }
+        if (preg_match('/^\s*csrf_token\s*=\s*([^\s#;]+)\s*$/m', $raw, $match)) {
+            return trim($match[1]);
+        }
+        return null;
+    }
+}
+
+if (!function_exists('gpu_tuner_exec_run')) {
+    function gpu_tuner_exec_run(array $command, $stdin = null)
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $pipes = [];
+        $process = @proc_open($command, $descriptors, $pipes);
+        if (!is_resource($process)) {
+            return [null, '', 'Unable to start helper process'];
+        }
+        if (is_string($stdin)) {
+            fwrite($pipes[0], $stdin);
+        }
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $status = proc_close($process);
+        return [$status, is_string($stdout) ? $stdout : '', is_string($stderr) ? $stderr : ''];
+    }
+}
+
+if (!function_exists('gpu_tuner_exec_log_tail')) {
+    function gpu_tuner_exec_log_tail($path, $max_lines = 200)
+    {
+        $raw = @file_get_contents($path);
+        if (!is_string($raw) || $raw === '') {
+            return '';
+        }
+        $lines = preg_split('/\r?\n/', rtrim($raw, "\r\n"));
+        if (!is_array($lines)) {
+            return '';
+        }
+        if (count($lines) > $max_lines) {
+            $lines = array_slice($lines, -$max_lines);
+        }
+        return implode("\n", $lines) . "\n";
+    }
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    gpu_tuner_exec_json(405, ['ok' => false, 'error' => 'POST required']);
+}
+
+$gpuTunerExpectedToken = gpu_tuner_exec_csrf_token($gpuTunerVarIni);
+$gpuTunerProvidedToken = $_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+if (
+    !is_string($gpuTunerProvidedToken)
+    || !is_string($gpuTunerExpectedToken)
+    || $gpuTunerExpectedToken === ''
+    || !hash_equals($gpuTunerExpectedToken, $gpuTunerProvidedToken)
+) {
+    gpu_tuner_exec_json(403, ['ok' => false, 'error' => 'Invalid CSRF token']);
+}
+
+$gpuTunerAction = $_POST['action'] ?? null;
+if (!is_string($gpuTunerAction) || !in_array($gpuTunerAction, [
+    'status', 'start', 'stop', 'restart', 'set-password', 'logs',
+], true)) {
+    gpu_tuner_exec_json(400, ['ok' => false, 'error' => 'Unknown action']);
+}
+
+if ($gpuTunerAction === 'status') {
+    [$status, $stdout, $stderr] = gpu_tuner_exec_run([$gpuTunerRcScript, 'status']);
+    $text = trim($stdout . ($stderr !== '' ? "\n" . $stderr : ''));
+    gpu_tuner_exec_json(200, [
+        'ok' => true,
+        'running' => $status === 0,
+        'status' => $text,
+        'password_set' => is_file(
+            rtrim($gpuTunerDataDir, '/') . '/ui/.config/gpu-tuner/password.hash'
+        ),
+    ]);
+}
+
+if (in_array($gpuTunerAction, ['start', 'stop', 'restart'], true)) {
+    [$status, $stdout, $stderr] = gpu_tuner_exec_run([$gpuTunerRcScript, $gpuTunerAction]);
+    $output = trim($stdout . ($stderr !== '' ? "\n" . $stderr : ''));
+    gpu_tuner_exec_json(200, [
+        'ok' => $status === 0,
+        'action' => $gpuTunerAction,
+        'output' => $output,
+    ]);
+}
+
+if ($gpuTunerAction === 'set-password') {
+    $password = $_POST['password'] ?? null;
+    $confirm = $_POST['confirm'] ?? null;
+    if (!is_string($password) || !is_string($confirm)) {
+        gpu_tuner_exec_json(400, ['ok' => false, 'error' => 'Password and confirmation are required']);
+    }
+    if (!hash_equals($password, $confirm)) {
+        gpu_tuner_exec_json(400, ['ok' => false, 'error' => 'Passwords do not match']);
+    }
+    if (strlen($password) < 12 || strlen($password) > 1024) {
+        gpu_tuner_exec_json(400, ['ok' => false, 'error' => 'Password must contain 12 to 1024 characters']);
+    }
+    if (strpos($password, "\0") !== false) {
+        gpu_tuner_exec_json(400, ['ok' => false, 'error' => 'Password must not contain NUL characters']);
+    }
+    [$status, $stdout, $stderr] = gpu_tuner_exec_run(
+        [$gpuTunerHelper, '--data', $gpuTunerDataDir, 'set-password'],
+        $password
+    );
+    if ($status !== 0) {
+        $error = trim($stderr);
+        if ($error === '') {
+            $error = trim($stdout);
+        }
+        if ($error === '') {
+            $error = 'Password could not be updated';
+        }
+        gpu_tuner_exec_json(400, ['ok' => false, 'error' => $error]);
+    }
+    $message = trim($stdout);
+    if ($message === '') {
+        $message = 'WebUI password updated. Existing browser sessions must sign in again.';
+    }
+    gpu_tuner_exec_json(200, ['ok' => true, 'message' => $message]);
+}
+
+// logs
+gpu_tuner_exec_json(200, [
+    'ok' => true,
+    'logs' => gpu_tuner_exec_log_tail($gpuTunerLogFile),
+]);

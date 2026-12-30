@@ -1,133 +1,224 @@
 # GPU Tuner on Unraid
 
-GPU Tuner provides NVIDIA GPU monitoring, power limits, fan curves and clock caps through a password-protected WebUI. This Unraid package is maintained in [0sy/gpu-tuner-unraid](https://github.com/0sy/gpu-tuner-unraid), based on [willboyden/gpu-tuner](https://github.com/willboyden/gpu-tuner).
+GPU Tuner provides NVIDIA GPU monitoring, power limits, fan curves and clock caps through a
+password-protected WebUI. On Unraid it is a **native plugin**: there is no Docker image or
+container template. The root daemon and an unprivileged WebUI run directly on Unraid, and
+settings, saved GPU state and WebUI credentials persist on the flash drive.
+
+This plugin is maintained in [0sy/gpu-tuner-unraid-plugin](https://github.com/0sy/gpu-tuner-unraid-plugin),
+based on [willboyden/gpu-tuner](https://github.com/willboyden/gpu-tuner). The separate Docker
+container version is maintained in [0sy/gpu-tuner-unraid](https://github.com/0sy/gpu-tuner-unraid).
+Do not install or run both versions at the same time; they control the same GPUs and default to
+port `8765`.
 
 ## Requirements
 
-- Unraid with Docker enabled and the NVIDIA Driver plugin installed.
-- A supported NVIDIA GPU visible in `nvidia-smi`. A GPU assigned exclusively to a VM is unavailable to the container.
-- A dedicated writable appdata directory. The default is `/mnt/user/appdata/gpu-tuner`.
-- An unused host port for the WebUI. The default is TCP 8765.
+- Unraid 6.9 or later (the plugin uses the system `/usr/bin/python3`).
+- The NVIDIA Driver plugin installed, with a supported GPU visible in `nvidia-smi`.
+- A GPU assigned exclusively to a VM is not available to the host plugin.
+- An unused host TCP port for the WebUI. The default is `8765`.
 
-Some GPU models support monitoring without exposing fan or clock controls. Use the WebUI on a trusted LAN. The container requires GPU access and `SYS_ADMIN` for GPU control; the supplied template configures these permissions without enabling privileged mode.
+Some GPU models support monitoring without exposing fan or clock controls. Use the WebUI only
+on a trusted LAN or behind an HTTPS reverse proxy. Run only one GPU controller against the same
+cards at a time. Controls in the WebUI change settings on your real GPUs.
 
 ## Installation
 
-1. In **Apps**, search for **GPU Tuner** and select Install. If the listing is not yet available, use the manual template instructions below.
-2. Set **Appdata** to a dedicated directory, mapped to `/data`.
-3. Choose the host **WebUI Port**.
-4. Enter **WebUI URL** using the address opened in your browser, for example `http://192.168.1.10:8765` for direct access or `https://gpu-tuner.example.com` behind a reverse proxy. Default ports may be omitted; no path beyond `/` is supported. Both the value and default are intentionally blank in the distributed template.
-5. Enter an **Initial WebUI Password** of 12–1024 characters. This masked field is mandatory; there is no default password.
-6. Retain the GPU parameters and 45-second stop timeout, then select **Apply**.
-7. Open **WebUI** from the container's context menu and sign in.
-8. Edit the container, enable **Advanced View**, and use **Remove** on the **Initial WebUI Password** variable. Select **Apply**, then sign in with the same password.
+1. In Unraid, open **Plugins → Install Plugin**.
+2. Enter the plugin URL:
 
-Remove the initial-password variable entirely rather than blanking its required field. Your password hash remains in appdata. Removing the variable removes the plaintext from the current Docker configuration and saved template; installation logs and earlier backups may still contain it. An existing password hash is never replaced just by setting the initial-password variable again.
+   ```text
+   https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/gpu-tuner.plg
+   ```
 
-Run only one GPU controller against the same cards at a time. Controls in the WebUI change settings on your real GPUs.
+3. Select **Install**. The plugin manager downloads and caches the versioned source archive at
+   `/boot/config/plugins/gpu-tuner/source-<version>.tar.gz`, installs the code under
+   `/usr/local/lib/gpu-tuner/`, installs the settings page under
+   `/usr/local/emhttp/plugins/gpu-tuner/`, and starts the service.
+4. Open **Settings → GPU Tuner**.
+5. Set a **WebUI password** of 12–1024 characters. There is no default password. The password
+   is stored as a salted hash under `/boot/config/plugins/gpu-tuner/ui/.config/gpu-tuner/`.
+6. Check the **WebUI port** (default `8765`), and optionally set **WebUI URL** and **LAN IP**.
+   Select **Apply**.
+7. Open `http://<unraid-host>:8765/` in a browser and sign in with the password you set.
 
-### Manual template installation
+After installation, the plugin code is in RAM and is reinstalled automatically on every boot
+from the cached archive on flash. Your settings, GPU state and password hash stay on flash and
+survive updates and reboots.
 
-The public image is `ghcr.io/0sy/gpu-tuner-unraid:latest`. Versioned tags are also available, including `1.3.1-unraid.1-beta.3`.
+To uninstall, use **Plugins → Installed Plugins → GPU Tuner → Remove**. Removal stops the
+service and deletes installed program files and cached archives, but deliberately leaves
+`/boot/config/plugins/gpu-tuner/` in place so settings and saved GPU state are not lost. Delete
+that directory manually for a clean slate.
 
-Download [gpu-tuner.xml](https://raw.githubusercontent.com/0sy/gpu-tuner-unraid/main/templates/gpu-tuner.xml) and save it on Unraid as:
+## Settings page
 
-```text
-/boot/config/plugins/dockerMan/templates-user/my-gpu-tuner.xml
+**Settings → GPU Tuner** shows service status and controls, settings, password management and
+the end of `/var/log/gpu-tuner.log`.
+
+| Setting | Meaning |
+| --- | --- |
+| `PORT` | TCP port for the WebUI, 1024–65535. Default `8765`. |
+| `PUBLIC_URL` | Browser-facing URL, for example `http://192.168.1.10:8765` or `https://gpu-tuner.example.com` behind a reverse proxy. Leave blank for direct local-address access only. |
+| `LAN_IP` | Optional IPv4 address to allow in Host and Origin checks. Leave blank to detect the host's LAN address automatically. |
+
+Values are validated before `/boot/config/plugins/gpu-tuner/gpu-tuner.cfg` is saved. Invalid
+entries keep the previous value and are logged. Ports are canonicalized; `LAN_IP` must be an
+IPv4 address or blank; `PUBLIC_URL` must be a valid HTTP or HTTPS origin with no credentials,
+path (other than `/`), query or fragment. **Default** restores the plugin defaults.
+
+**Apply** restarts the service only if it is already running. If the service is stopped, the
+new settings are saved and the service stays stopped until you select **Start**.
+
+The service controls call `/etc/rc.d/rc.gpu-tuner`:
+
+```bash
+/etc/rc.d/rc.gpu-tuner start
+/etc/rc.d/rc.gpu-tuner stop
+/etc/rc.d/rc.gpu-tuner restart
+/etc/rc.d/rc.gpu-tuner status
 ```
 
-Open **Docker → Add Container**, select the GPU Tuner template, and complete the installation settings above. Keep the image repository set to the public GHCR image.
+The service also starts on the Unraid `started` event and stops on `stopping_svcs` and during
+system shutdown so GPU fan control is returned to the driver. Stop waits up to 45 seconds for
+the supervisor to restore automatic fan control.
 
 ## Networking
 
-The default template uses **bridge** networking and maps your chosen host port to container port 8765. For direct access, if you change the host port, update **WebUI URL** to match. Behind a reverse proxy, update its upstream port.
+The WebUI listens on all interfaces on the configured port and remains protected by the
+password login, Host checks and Origin checks. The Host and Origin of a browser request must
+match one of:
 
-For a custom network, assign an unused container IPv4 address in Unraid and set WebUI URL to that address with port 8765. Host networking is unsupported: startup expects one non-loopback container IPv4 address.
+- `127.0.0.1:<port>` or `localhost:<port>` (for local access),
+- the configured or detected `LAN_IP:<port>`,
+- the host and scheme from `PUBLIC_URL`.
 
-The WebUI URL must match the address used in your browser.
-HTTP and HTTPS URLs with IP addresses or DNS names are supported.
-Credentials, paths beyond `/`, queries and fragments are rejected.
+For direct access, set **WebUI URL** to the address used in your browser. If you change the
+port, update **WebUI URL** to match. Behind a reverse proxy, set **WebUI URL** to the public
+URL and point the proxy at the Unraid host and configured WebUI port.
+
+HTTP and HTTPS URLs with IP addresses or DNS names are supported. Credentials, paths beyond
+`/`, queries and fragments are rejected. If `PUBLIC_URL` uses HTTPS, cookies for that public
+host receive the `Secure` flag. Forwarded headers do not expand the allowed hosts or origins.
 
 ### Reverse proxy (Nginx Proxy Manager)
 
-Set **WebUI URL** (`GPU_TUNER_PUBLIC_URL`) to the public browser URL,
-for example `https://gpu-tuner.example.com`. Configure NPM to terminate
-TLS and forward HTTP to the Unraid host's mapped WebUI port.
-Preserve the browser's Host header and Origin header.
-The container continues serving HTTP on port 8765; it needs no certificate.
+Set **WebUI URL** to the public browser URL, for example
+`https://gpu-tuner.example.com`. Configure Nginx Proxy Manager to terminate TLS and forward
+HTTP to the Unraid host's configured WebUI port (`8765` by default). Preserve the browser's
+`Host` and `Origin` headers. The plugin continues serving HTTP internally and needs no
+certificate of its own.
 
-Set Unraid's separate WebUI launch shortcut to the same public URL.
-The environment variable controls application validation; the shortcut
-only controls the address opened by Unraid.
-
-Host and Origin checks remain enabled. HTTPS public-host cookies receive
-the Secure flag. Forwarded headers do not expand the allowed hosts or origins.
+When using Unraid's WebUI launch shortcut, point it at the same public URL. The `PUBLIC_URL`
+setting controls application validation; the shortcut only controls the address Unraid opens.
 
 ## Sign-in and Remember me
 
-Select **Remember me** to stay signed in until logout or password reset, with no server-side expiry. Remembered sessions survive container restart and recreation when the same appdata is retained. Without Remember me, sessions expire after 12 hours and are lost when the container restarts.
+Select **Remember me** to stay signed in until logout or password change. Remembered sessions
+are stored as token digests under `/boot/config/plugins/gpu-tuner/ui/.config/gpu-tuner/` and
+survive service restarts and plugin updates when flash data is retained. Without Remember me,
+sessions expire after 12 hours and are lost when the service restarts.
 
-The cookie contains a random session token, never your password. Remembered sessions are stored in appdata as token digests. Up to 32 browser sessions are retained; additional sign-ins evict the oldest session.
+The cookie contains a random session token, never your password. Up to 32 browser sessions are
+retained; additional sign-ins evict the oldest session. Browsers limit cookie lifetimes: GPU
+Tuner sets a 400-day cookie and renews it during authenticated use. Clearing browser data,
+privacy settings, or leaving the app unused beyond the browser's cookie lifetime may require
+signing in again.
 
-Browsers limit cookie lifetimes. GPU Tuner sets a 400-day cookie and renews it during authenticated use. Clearing browser data, privacy settings, or leaving the app unused beyond the browser's cookie lifetime may require signing in again.
+Use **Log out** to revoke the current browser session and return to the login page. Changing the
+WebUI password invalidates existing browser sessions; the separate desktop token is preserved.
 
-Use **Log out** to revoke the current browser session and return to the login page.
+## Set or reset the WebUI password
 
-## Reset the WebUI password
+From **Settings → GPU Tuner**, enter the new password in both password fields and select
+**Set password**. The password is sent only in that same-origin request body and is passed to
+the plugin helper on stdin — never in command-line arguments, environment variables or logs.
+The helper stores only a salted scrypt hash. No service restart is needed. On success, existing
+browser sessions must sign in again with the new password.
 
-On the login page, expand **Forgot password?** and select **Copy command**. Paste the command into **Terminal** in the Unraid WebGUI.
-
-For a container named `gpu-tuner`, the command is:
+From Unraid **Terminal**, the password can also be reset interactively:
 
 ```bash
-docker exec -it gpu-tuner python /usr/local/bin/gpu-tuner-entrypoint --reset-password
+gpu-tuner-reset-password
 ```
 
-Replace `gpu-tuner` with your container name if different. The login page uses the container name supplied by Unraid to generate its command.
+The command prompts for the new password twice with hidden input. The current password is not
+required; administrator access to the Unraid terminal authorizes recovery. A confirmation
+mismatch or invalid password leaves the existing password unchanged. Existing browser sessions
+are rejected on their next authenticated request. GPU settings and the separate desktop token
+are preserved.
 
-1. Enter a new password of 12–1024 characters. Input is hidden.
-2. Enter the same password again to confirm.
-3. Wait for `WebUI password reset. Sign in with the new password; no restart needed.`
-4. Open the WebUI and sign in with the new password.
+The login page's **Forgot password?** section shows the same `gpu-tuner-reset-password`
+command.
 
-The current password is not required; administrator access to the Unraid terminal authorizes recovery. No container restart or template edit is needed. Existing browser sessions are rejected on their next authenticated request. GPU settings and the separate desktop token are preserved. Invalid input or a confirmation mismatch leaves the current password unchanged.
+### Recovery when the page or service cannot start
 
-### Recovery when the container cannot start
-
-Stop the container and back up appdata. Remove only `ui/.config/gpu-tuner/password.hash` from its appdata directory, then add an **Initial WebUI Password** variable with key `GPU_TUNER_INITIAL_PASSWORD` in the container editor. Enter the new password and select **Apply**.
-
-After signing in, remove that variable in Advanced View and Apply again. Preserve the remaining appdata files to retain GPU settings.
+- **No password is set:** the settings page shows a warning; set a password there, or run
+  `gpu-tuner-reset-password` in Terminal. You can also remove only
+  `/boot/config/plugins/gpu-tuner/ui/.config/gpu-tuner/password.hash` and set a new password;
+  the existing password is never replaced automatically by an environment variable.
+- **Invalid or damaged password hash:** back up the plugin data directory, remove
+  `ui/.config/gpu-tuner/password.hash`, then set a new password from the settings page or with
+  `gpu-tuner-reset-password`.
+- **Service refuses to start because of state:** the supervisor validates
+  `/boot/config/plugins/gpu-tuner/state/state.json` before starting. Back up the file and
+  inspect `/var/log/gpu-tuner.log`. If the file is corrupt, stop the service, restore a good
+  backup or remove the corrupt state file to start from an empty saved state, then start the
+  service again.
+- **Settings rejected at startup:** inspect `/boot/config/plugins/gpu-tuner/gpu-tuner.cfg`;
+  it must contain only valid `PORT`, `PUBLIC_URL` and `LAN_IP` values. Correct invalid values
+  from **Settings → GPU Tuner** or restore a backup.
 
 ## Persistent data
 
-Files under the host appdata directory:
+All plugin data is under `/boot/config/plugins/gpu-tuner/` on the Unraid flash drive. Code is
+installed outside this directory in RAM and is recreated on boot.
 
 | Path | Purpose |
 | --- | --- |
-| `config/config.json` | Daemon configuration and GPU budget |
-| `state/state.json` | Saved GPU settings |
+| `gpu-tuner.cfg` | Settings: `PORT`, `PUBLIC_URL`, `LAN_IP` |
+| `config/config.json` | Daemon configuration, allowed WebUI uid and combined GPU power budget |
+| `state/state.json` | Saved GPU settings: power limits, fan curves/modes, clock caps |
 | `ui/.config/gpu-tuner/password.hash` | WebUI password hash |
-| `ui/.config/gpu-tuner/browser-sessions.json` | Remembered browser token digests |
+| `ui/.config/gpu-tuner/browser-sessions.json` | Remembered browser session token digests |
 | `ui/.config/gpu-tuner/token` | Separate desktop authentication token |
+| `source-<version>.tar.gz` | Cached source archive used by the plugin manager on boot |
 
-Keep the same appdata mapping when restarting, recreating or upgrading the container. Removing a container does not remove its bind-mounted appdata. Do not share the directory between running instances or publish credential files in support requests.
+Keep this directory when updating. Do not share it between running systems or publish
+credential files in support requests. The flash drive is FAT, so file permissions are best
+effort on flash; the plugin still creates and validates its own directories and files and the
+WebUI runs as the unprivileged `nobody` account.
 
 ## Updates and backups
 
-Before updating, stop the container and back up its appdata. Update the image through Unraid while keeping the same appdata path, GPU parameters, WebUI port and URL.
+Back up `/boot/config/plugins/gpu-tuner/` before updating. In Unraid, use **Plugins → Check for
+Updates** or install the current `gpu-tuner.plg` again. The plugin manager downloads the new
+versioned archive, runs the installer, preserves your settings/state/credentials, and restarts
+the service if it was running. Remembered sessions remain valid unless the password changed;
+ordinary sessions require signing in again after the restart.
 
-After updating, check GPU telemetry and saved settings. Remembered sessions should remain valid; ordinary sessions require signing in again. For rollback, stop the container, select the previous versioned image, and restore the matching appdata backup if needed.
-
-The template's 45-second stop timeout allows supervised shutdown and automatic fan-control restoration.
+To roll back, stop the service, reinstall the previous plugin version with the plugin manager
+(or restore a previous `.plg`/archive backup), and restore the matching data directory backup if
+needed. The cached archives are named by version, so keep the desired version if you plan to
+reinstall offline.
 
 ## Troubleshooting and support
 
-- **HTTP 421 or 403:** ensure WebUI URL matches the browser scheme, hostname and nondefault port. For reverse proxies, preserve Host and Origin.
-- **Container exits during first start:** check the logs and ensure the initial password contains 12–1024 characters.
-- **Password authentication unavailable:** check the logs and use password recovery if the stored hash is missing or invalid.
-- **GPU not detected:** check the NVIDIA Driver plugin, `nvidia-smi`, and the template's `--gpus all` parameter. Ensure the GPU is available to Docker.
-- **Controls unavailable:** some GPU models expose monitoring only. Check the capabilities reported in the WebUI.
-- **Update status shows “not available”:** this is Unraid's registry digest check, not an application or Community Applications failure. Use **force update** to pull the current image. If it persists, remove stale GHCR credentials with `docker logout ghcr.io`, then run **Check for Updates** again; the image is public and does not require a login. If the container is pinned to `1.3.1-unraid.1-beta.2`, change the repository tag to `:latest` or `1.3.1-unraid.1-beta.3`.
-- **Icon missing:** the template uses the public [PNG icon](https://raw.githubusercontent.com/0sy/gpu-tuner-unraid/main/icon.png). Refresh the Unraid Docker page and check that the server can download that URL.
+- **HTTP 421 or 403:** ensure `PUBLIC_URL` matches the browser scheme, hostname and non-default
+  port, or set `LAN_IP` to the address used. For reverse proxies, preserve `Host` and `Origin`.
+- **Service is stopped or will not start:** check **Settings → GPU Tuner** status and refresh
+  the log, or run `/etc/rc.d/rc.gpu-tuner status` and read `/var/log/gpu-tuner.log`.
+- **Password authentication unavailable:** the stored hash is missing or invalid. Set a
+  password from the settings page or run `gpu-tuner-reset-password`.
+- **GPU not detected:** check the NVIDIA Driver plugin, `nvidia-smi`, and that the GPU is not
+  assigned exclusively to a running VM. The plugin does not need Docker.
+- **Controls unavailable:** some GPU models expose monitoring only. Check the capabilities
+  reported in the WebUI.
+- **Icon or page missing:** run the plugin installer again from **Plugins → Install Plugin**;
+  the page and icons are installed under `/usr/local/emhttp/plugins/gpu-tuner/`.
+- **Log path:** `/var/log/gpu-tuner.log`. Settings validation warnings are also written through
+  Unraid's `write_log()` to the system log.
 
-Report Unraid packaging issues at [0sy/gpu-tuner-unraid/issues](https://github.com/0sy/gpu-tuner-unraid/issues). Include the Unraid version, NVIDIA driver version, GPU model, image tag and relevant logs. Remove passwords, session tokens and credential hashes before sharing files or logs.
+Report native plugin issues at [0sy/gpu-tuner-unraid-plugin/issues](https://github.com/0sy/gpu-tuner-unraid-plugin/issues).
+Include the Unraid version, NVIDIA driver version, GPU model, plugin version and relevant logs.
+Remove passwords, session tokens and credential hashes before sharing files or logs.

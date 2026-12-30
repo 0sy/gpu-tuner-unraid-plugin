@@ -1,0 +1,552 @@
+"""Integration tests for the native Unraid plugin scripts, PLG and PHP helpers."""
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PHP = shutil.which("php")
+VERSION = "1.3.1-unraid.1-beta.4"
+
+
+class ShellSyntaxTests(unittest.TestCase):
+    def test_plugin_shell_scripts_are_valid(self):
+        scripts = [
+            ROOT / "plugin/scripts/install.sh",
+            ROOT / "plugin/scripts/remove.sh",
+            ROOT / "plugin/rc.d/rc.gpu-tuner",
+            ROOT / "plugin/sbin/gpu-tuner-reset-password",
+            ROOT / "plugin/emhttp/plugins/gpu-tuner/scripts/apply",
+            ROOT / "plugin/emhttp/plugins/gpu-tuner/event/started",
+            ROOT / "plugin/emhttp/plugins/gpu-tuner/event/stopping_svcs",
+        ]
+        for script in scripts:
+            with self.subTest(script=script.name):
+                self.assertTrue(os.access(script, os.X_OK), f"{script} must be executable")
+                result = subprocess.run(
+                    ["bash", "-n", str(script)], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_plg_inline_scripts_are_valid_shell(self):
+        text = (ROOT / "gpu-tuner.plg").read_text()
+        blocks = []
+        marker = "<INLINE><![CDATA["
+        index = 0
+        while True:
+            start = text.find(marker, index)
+            if start == -1:
+                break
+            start += len(marker)
+            end = text.find("]]></INLINE>", start)
+            self.assertNotEqual(end, -1)
+            blocks.append(text[start:end])
+            index = end + 1
+        self.assertEqual(len(blocks), 2)
+        with tempfile.TemporaryDirectory() as temp:
+            for number, block in enumerate(blocks):
+                script = Path(temp, f"inline-{number}.sh")
+                script.write_text(block)
+                result = subprocess.run(
+                    ["bash", "-n", str(script)], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class PluginInstallScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = str(Path(self.temp.name) / "root")
+        self.env = os.environ.copy()
+        self.env["GPU_TUNER_INSTALL_ROOT"] = self.root
+
+    def run_script(self, script, *args):
+        return subprocess.run(
+            ["bash", str(script), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_install_layout_is_complete_and_idempotent(self):
+        result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        data = Path(self.root, "boot/config/plugins/gpu-tuner")
+        lib = Path(self.root, "usr/local/lib/gpu-tuner")
+        emhttp = Path(self.root, "usr/local/emhttp/plugins/gpu-tuner")
+        rc = Path(self.root, "etc/rc.d/rc.gpu-tuner")
+        reset = Path(self.root, "usr/local/sbin/gpu-tuner-reset-password")
+        shutdown = Path(self.root, "etc/rc.d/rc.local_shutdown")
+
+        for path in (
+            lib / "gpu-tuner",
+            lib / "gpu-tunerd",
+            lib / "gpu-tuner-unraid",
+            lib / "pynvml.py",
+            lib / "remove.sh",
+            lib / "gpu_tuner/server.py",
+            lib / "gpu_tuner/unraid_plugin.py",
+            lib / "web/login.html",
+            emhttp / "GPUTuner.page",
+            emhttp / "default.cfg",
+            emhttp / "icon.png",
+            emhttp / "gpu-tuner.png",
+            emhttp / "include/update.php",
+            emhttp / "include/exec.php",
+            emhttp / "scripts/apply",
+            emhttp / "event/started",
+            emhttp / "event/stopping_svcs",
+            rc,
+            reset,
+            data / "gpu-tuner.cfg",
+            data / "config/config.json",
+            shutdown,
+        ):
+            self.assertTrue(path.is_file(), f"missing installed file {path}")
+
+        for executable in (
+            lib / "gpu-tuner",
+            lib / "gpu-tunerd",
+            lib / "gpu-tuner-unraid",
+            lib / "remove.sh",
+            emhttp / "scripts/apply",
+            emhttp / "event/started",
+            emhttp / "event/stopping_svcs",
+            rc,
+            reset,
+        ):
+            self.assertTrue(os.access(executable, os.X_OK), f"not executable: {executable}")
+
+        self.assertEqual((emhttp / "icon.png").read_bytes(), (ROOT / "icon.png").read_bytes())
+        self.assertEqual(
+            (emhttp / "gpu-tuner.png").read_bytes(), (ROOT / "icon.png").read_bytes()
+        )
+        self.assertTrue(shutdown.read_text().startswith("#!/bin/bash\n"))
+        self.assertEqual(shutdown.read_text().count("rc.gpu-tuner stop"), 1)
+        self.assertIn(f"{self.root}/etc/rc.d/rc.gpu-tuner stop", shutdown.read_text())
+        self.assertIn('PORT="8765"', (data / "gpu-tuner.cfg").read_text())
+
+        # Re-running install must preserve user settings and not duplicate the shutdown hook.
+        cfg = data / "gpu-tuner.cfg"
+        cfg.write_text('PORT="9001"\nPUBLIC_URL=""\nLAN_IP="192.168.1.9"\n')
+        old_archive = data / f"source-0.0.0.tar.gz"
+        current_archive = data / f"source-{VERSION}.tar.gz"
+        old_archive.write_bytes(b"old")
+        current_archive.write_bytes(b"current")
+        result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PORT="9001"', cfg.read_text())
+        self.assertEqual(shutdown.read_text().count("rc.gpu-tuner stop"), 1)
+        self.assertFalse(old_archive.exists())
+        self.assertTrue(current_archive.exists())
+
+    def test_remove_keeps_persistent_settings(self):
+        result = self.run_script(ROOT / "plugin/scripts/install.sh", VERSION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = Path(self.root, "boot/config/plugins/gpu-tuner")
+        cfg = data / "gpu-tuner.cfg"
+        cfg.write_text('PORT="9002"\nPUBLIC_URL=""\nLAN_IP=""\n')
+        archive = data / f"source-{VERSION}.tar.gz"
+        archive.write_bytes(b"cached")
+        shutdown = Path(self.root, "etc/rc.d/rc.local_shutdown")
+
+        result = self.run_script(ROOT / "plugin/scripts/remove.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (
+            Path(self.root, "usr/local/lib/gpu-tuner"),
+            Path(self.root, "usr/local/emhttp/plugins/gpu-tuner"),
+            Path(self.root, "etc/rc.d/rc.gpu-tuner"),
+            Path(self.root, "usr/local/sbin/gpu-tuner-reset-password"),
+            archive,
+        ):
+            self.assertFalse(path.exists(), f"should be removed: {path}")
+        self.assertNotIn("gpu-tuner", shutdown.read_text())
+        self.assertTrue(cfg.is_file())
+        self.assertIn('PORT="9002"', cfg.read_text())
+        self.assertTrue((data / "config/config.json").is_file())
+
+
+def run_php_driver(driver, env=None):
+    with tempfile.NamedTemporaryFile("w", suffix=".php", delete=False) as handle:
+        handle.write(driver)
+        path = handle.name
+    try:
+        result = subprocess.run(
+            [PHP, path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        return result
+    finally:
+        os.unlink(path)
+
+
+@unittest.skipUnless(PHP, "php is required for plugin endpoint tests")
+class UpdateIncludeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.temp_dir = Path(self.temp.name)
+        self.data_dir = self.temp_dir / "data"
+        self.data_dir.mkdir()
+        self.log = self.temp_dir / "update.log"
+        self.stdin_log = self.temp_dir / "helper-stdin.log"
+        self.arg_log = self.temp_dir / "helper-args.log"
+        self.helper = self.temp_dir / "helper.sh"
+        self.helper.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$1\" >> {shlex.quote(str(self.arg_log))}\n"
+            f"value=\"$(cat)\"\n"
+            f"printf '%s' \"$value\" > {shlex.quote(str(self.stdin_log))}\n"
+            "if [ \"$#\" -eq 1 ] && [ \"$1\" = \"validate-url\" ] && "
+            "[ \"$value\" = \"https://good.example\" ]; then exit 0; fi\n"
+            "exit 1\n"
+        )
+        self.helper.chmod(0o755)
+
+    def run_include(self, post, keys):
+        post_file = self.temp_dir / "post.json"
+        keys_file = self.temp_dir / "keys.json"
+        post_file.write_text(json.dumps(post))
+        keys_file.write_text(json.dumps(keys))
+        include = ROOT / "plugin/emhttp/plugins/gpu-tuner/include/update.php"
+        driver = f"""<?php
+define('GPU_TUNER_UNRAID_HELPER', {json.dumps(str(self.helper))});
+define('GPU_TUNER_DATA_DIR', {json.dumps(str(self.data_dir))});
+function write_log($message) {{
+    file_put_contents({json.dumps(str(self.log))}, $message . "\\n", FILE_APPEND);
+}}
+$keys = json_decode(file_get_contents({json.dumps(str(keys_file))}), true);
+$_POST = json_decode(file_get_contents({json.dumps(str(post_file))}), true);
+include {json.dumps(str(include))};
+echo json_encode(['post' => $_POST, 'keys' => $keys]);
+"""
+        result = run_php_driver(driver)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout), result.stdout
+
+    def test_valid_values_are_canonicalized_and_helper_uses_stdin(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        post = {
+            "PORT": "08765",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": " 192.168.1.7 ",
+        }
+        data, _ = self.run_include(post, previous)
+        self.assertEqual(
+            data["post"],
+            {
+                "PORT": "8765",
+                "PUBLIC_URL": "https://good.example",
+                "LAN_IP": "192.168.1.7",
+            },
+        )
+        self.assertEqual(self.arg_log.read_text(), "validate-url\n")
+        self.assertEqual(self.stdin_log.read_text(), "https://good.example")
+
+    def test_invalid_values_fall_back_to_previous_without_logging_values(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        post = {
+            "PORT": "80",
+            "PUBLIC_URL": "https://bad.example",
+            "LAN_IP": "999.1.1.1",
+        }
+        data, _ = self.run_include(post, previous)
+        self.assertEqual(data["post"], previous)
+        log = self.log.read_text()
+        for key in ("PORT", "PUBLIC_URL", "LAN_IP"):
+            self.assertIn(f"invalid {key}", log)
+        self.assertNotIn("bad.example", log)
+        self.assertNotIn("999.1.1.1", log)
+
+    def test_rejects_config_injection_and_strips_unknown_keys(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        hostile = 'https://good.example"\nLAN_IP="1.2.3.4'
+        post = {
+            "PORT": ["8765"],
+            "PUBLIC_URL": hostile,
+            "LAN_IP": "",
+            "EVIL": "x",
+            "#note": "kept",
+        }
+        keys = dict(previous, EVIL_KEY="y")
+        data, raw = self.run_include(post, keys)
+        self.assertNotIn("EVIL", data["post"])
+        self.assertNotIn("EVIL_KEY", data["keys"])
+        self.assertEqual(data["post"]["#note"], "kept")
+        self.assertEqual(data["post"]["PORT"], "9000")
+        self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
+        self.assertEqual(data["post"]["LAN_IP"], "")
+        self.assertNotIn("\nLAN_IP", raw.replace("\\n", "\n"))
+
+    def test_default_submission_skips_validation_override(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        post = {
+            "#default": "Default",
+            "PORT": "80",
+            "PUBLIC_URL": "bad",
+            "LAN_IP": "bad",
+        }
+        data, _ = self.run_include(post, previous)
+        self.assertEqual(data["post"]["PORT"], "80")
+        self.assertEqual(data["post"]["PUBLIC_URL"], "bad")
+        self.assertFalse(self.log.exists())
+
+    def test_whitespace_only_or_empty_url_handling(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+        }
+        data, _ = self.run_include(
+            {"PORT": "9000", "PUBLIC_URL": "   ", "LAN_IP": ""}, previous
+        )
+        self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
+        data, _ = self.run_include(
+            {"PORT": "9000", "PUBLIC_URL": "", "LAN_IP": ""}, previous
+        )
+        self.assertEqual(data["post"]["PUBLIC_URL"], "")
+        self.assertEqual(data["post"]["LAN_IP"], "")
+
+
+@unittest.skipUnless(PHP, "php is required for plugin endpoint tests")
+class ExecEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.temp_dir = Path(self.temp.name)
+        self.data_dir = self.temp_dir / "data"
+        self.data_dir.mkdir()
+        self.var_ini = self.temp_dir / "var.ini"
+        self.var_ini.write_text('csrf_token="tok123"\nother="x"\n')
+        self.log_file = self.temp_dir / "gpu-tuner.log"
+        self.rc_log = self.temp_dir / "rc.log"
+        self.rc_flag = self.temp_dir / "running"
+        self.rc_script = self.temp_dir / "rc.gpu-tuner"
+        self.rc_script.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$1\" >> {shlex.quote(str(self.rc_log))}\n"
+            "case \"$1\" in\n"
+            f"  status) if [ -f {shlex.quote(str(self.rc_flag))} ]; then "
+            "echo 'running (pid 123)'; exit 0; else echo stopped; exit 1; fi;;\n"
+            f"  start) echo started; touch {shlex.quote(str(self.rc_flag))}; exit 0;;\n"
+            f"  stop) echo stopped; rm -f {shlex.quote(str(self.rc_flag))}; exit 0;;\n"
+            f"  restart) echo restarted; touch {shlex.quote(str(self.rc_flag))}; exit 0;;\n"
+            "  *) exit 2;;\n"
+            "esac\n"
+        )
+        self.rc_script.chmod(0o755)
+        self.argv_log = self.temp_dir / "helper-argv.log"
+        self.stdin_log = self.temp_dir / "helper-stdin.log"
+        self.helper_fail = self.temp_dir / "helper.fail"
+        self.helper = self.temp_dir / "helper.sh"
+        self.helper.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" > {shlex.quote(str(self.argv_log))}\n"
+            f"cat > {shlex.quote(str(self.stdin_log))}\n"
+            f"if [ -f {shlex.quote(str(self.helper_fail))} ]; then "
+            "echo 'helper failed' >&2; exit 1; fi\n"
+            "if [ \"$#\" -eq 3 ] && [ \"$1\" = \"--data\" ] && "
+            f"[ \"$2\" = {shlex.quote(str(self.data_dir))} ] && "
+            "[ \"$3\" = \"set-password\" ]; then\n"
+            "  echo 'WebUI password updated. Existing browser sessions must sign in again.'\n"
+            "  exit 0\n"
+            "fi\n"
+            "echo 'unexpected helper arguments' >&2\n"
+            "exit 64\n"
+        )
+        self.helper.chmod(0o755)
+        self.include = ROOT / "plugin/emhttp/plugins/gpu-tuner/include/exec.php"
+
+    def call(self, post, method="POST", var_ini=True):
+        post_file = self.temp_dir / "post.json"
+        status_file = self.temp_dir / "status.txt"
+        post_file.write_text(json.dumps(post))
+        status_file.unlink(missing_ok=True)
+        ini_path = str(self.var_ini if var_ini else self.temp_dir / "missing.ini")
+        driver = f"""<?php
+$statusFile = {json.dumps(str(status_file))};
+register_shutdown_function(function () use ($statusFile) {{
+    file_put_contents($statusFile, (string) http_response_code());
+}});
+define('GPU_TUNER_UNRAID_HELPER', {json.dumps(str(self.helper))});
+define('GPU_TUNER_DATA_DIR', {json.dumps(str(self.data_dir))});
+define('GPU_TUNER_RC_SCRIPT', {json.dumps(str(self.rc_script))});
+define('GPU_TUNER_LOG_FILE', {json.dumps(str(self.log_file))});
+define('GPU_TUNER_VAR_INI', {json.dumps(ini_path)});
+$_SERVER['REQUEST_METHOD'] = {json.dumps(method)};
+$_POST = json_decode(file_get_contents({json.dumps(str(post_file))}), true);
+include {json.dumps(str(self.include))};
+"""
+        result = run_php_driver(driver)
+        if result.stderr:
+            self.fail(f"PHP stderr: {result.stderr}")
+        payload = json.loads(result.stdout) if result.stdout else None
+        status = int(status_file.read_text()) if status_file.exists() else None
+        return status, payload
+
+    def test_rejects_non_post_and_bad_csrf(self):
+        status, payload = self.call({}, method="GET")
+        self.assertEqual(status, 405)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(self.rc_log.exists())
+
+        status, payload = self.call({"action": "status", "csrf_token": "wrong"})
+        self.assertEqual(status, 403)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(self.rc_log.exists())
+
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"}, var_ini=False)
+        self.assertEqual(status, 403)
+        self.assertFalse(self.rc_log.exists())
+
+    def test_status_start_stop_restart_use_fixed_rc_script(self):
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["running"])
+        self.assertFalse(payload["password_set"])
+        self.assertEqual(payload["status"], "stopped")
+
+        password = self.data_dir / "ui/.config/gpu-tuner/password.hash"
+        password.parent.mkdir(parents=True)
+        password.write_text("hash")
+        for action, expected_output in (
+            ("start", "started"),
+            ("restart", "restarted"),
+            ("stop", "stopped"),
+        ):
+            status, payload = self.call({"action": action, "csrf_token": "tok123"})
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["ok"], payload)
+            self.assertEqual(payload["output"], expected_output)
+        self.assertEqual(
+            self.rc_log.read_text().splitlines(), ["status", "start", "restart", "stop"]
+        )
+
+        self.rc_flag.write_text("")
+        status, payload = self.call({"action": "status", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["running"])
+        self.assertTrue(payload["password_set"])
+        self.assertEqual(payload["status"], "running (pid 123)")
+
+        # Request fields cannot override fixed paths.
+        status, payload = self.call(
+            {
+                "action": "status",
+                "csrf_token": "tok123",
+                "rc": "/tmp/evil",
+                "log": "/etc/passwd",
+            }
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.rc_log.read_text().splitlines()[-1], "status")
+
+    def test_unknown_action_is_rejected(self):
+        status, payload = self.call({"action": "exec", "csrf_token": "tok123"})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+    def test_logs_returns_last_200_lines(self):
+        self.log_file.write_text("".join(f"{i}\n" for i in range(1, 206)))
+        status, payload = self.call({"action": "logs", "csrf_token": "tok123"})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        lines = payload["logs"].splitlines()
+        self.assertEqual(len(lines), 200)
+        self.assertEqual(lines[0], "6")
+        self.assertEqual(lines[-1], "205")
+        self.assertNotIn("1\n2\n", payload["logs"])
+
+    def test_set_password_matches_confirm_and_sends_password_only_on_stdin(self):
+        password = "Example-Strong-Password-123"
+        status, payload = self.call(
+            {
+                "action": "set-password",
+                "csrf_token": "tok123",
+                "password": password,
+                "confirm": "Different-Strong-Password-456",
+            }
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(self.argv_log.exists())
+
+        for bad_password in ("short", "x" * 10 + "\0" + "y" * 5):
+            with self.subTest(password=bad_password):
+                status, payload = self.call(
+                    {
+                        "action": "set-password",
+                        "csrf_token": "tok123",
+                        "password": bad_password,
+                        "confirm": bad_password,
+                    }
+                )
+                self.assertEqual(status, 400)
+                self.assertFalse(payload["ok"])
+                self.assertFalse(self.argv_log.exists())
+
+        status, payload = self.call(
+            {
+                "action": "set-password",
+                "csrf_token": "tok123",
+                "password": password,
+                "confirm": password,
+            }
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["ok"])
+        self.assertNotIn(password, json.dumps(payload))
+        self.assertEqual(
+            self.argv_log.read_text().splitlines(),
+            ["--data", str(self.data_dir), "set-password"],
+        )
+        self.assertEqual(self.stdin_log.read_text(), password)
+        self.assertNotIn(password, self.argv_log.read_text())
+
+    def test_set_password_helper_failure_does_not_echo_password(self):
+        password = "Example-Strong-Password-123"
+        self.helper_fail.write_text("")
+        status, payload = self.call(
+            {
+                "action": "set-password",
+                "csrf_token": "tok123",
+                "password": password,
+                "confirm": password,
+            }
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+        self.assertNotIn(password, json.dumps(payload))
+        self.assertEqual(payload["error"], "helper failed")
+
+
+if __name__ == "__main__":
+    unittest.main()
