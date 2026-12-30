@@ -69,7 +69,10 @@ class PasswordEnvironmentTests(unittest.TestCase):
         )
         with patch.dict(
             os.environ,
-            {"GPU_TUNER_INITIAL_PASSWORD": "Example-Old-Initial-Password-123"},
+            {
+                "GPU_TUNER_INITIAL_PASSWORD": "Example-Old-Initial-Password-123",
+                "GPU_TUNER_LEAKED_SECRET": "must-not-reach-children",
+            },
         ), patch.object(unraid_plugin, "resolve_ui_account", return_value=(os.getuid(), os.getgid())), \
              patch.object(unraid_plugin, "detect_lan_ip", return_value="192.168.1.20"), \
              patch.object(unraid_plugin, "_restore_fans"), \
@@ -85,18 +88,24 @@ class PasswordEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         self.assertEqual(len(captured), 2)
+        daemon_child, ui_child = captured
         for child in captured:
             self.assertNotIn("GPU_TUNER_INITIAL_PASSWORD", child["env"])
-            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "192.168.1.20")
-            self.assertEqual(child["env"]["GPU_TUNER_LAN_IP"], "192.168.1.20")
-            self.assertEqual(
-                child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
-            )
-            self.assertEqual(child["env"]["HOME"], str(Path(self.temp.name) / "ui"))
-        self.assertEqual(captured[0]["command"][1:2], ["-I"])
-        self.assertIn("gpu-tunerd", " ".join(captured[0]["command"]))
-        self.assertTrue(any("gpu-tuner" in arg for arg in captured[1]["command"]))
-        self.assertIn(str(runtime_config / "hosts.json"), captured[1]["command"])
+            self.assertNotIn("GPU_TUNER_LEAKED_SECRET", child["env"])
+            self.assertEqual(child["command"][1:2], ["-I"])
+        self.assertNotIn("GPU_TUNER_BIND", daemon_child["env"])
+        self.assertNotIn("GPU_TUNER_DESKTOP_AUTH", daemon_child["env"])
+        self.assertEqual(ui_child["env"]["GPU_TUNER_BIND"], "192.168.1.20")
+        self.assertEqual(ui_child["env"]["GPU_TUNER_LAN_IP"], "192.168.1.20")
+        self.assertEqual(ui_child["env"]["GPU_TUNER_DESKTOP_AUTH"], "0")
+        self.assertEqual(
+            ui_child["env"]["GPU_TUNER_PUBLIC_URL"], "https://gpu-tuner.example.com"
+        )
+        self.assertEqual(ui_child["env"]["HOME"], str(Path(self.temp.name) / "ui"))
+        self.assertNotEqual(daemon_child["env"]["HOME"], ui_child["env"]["HOME"])
+        self.assertIn("gpu-tunerd", " ".join(daemon_child["command"]))
+        self.assertTrue(any("gpu-tuner" in arg for arg in ui_child["command"]))
+        self.assertIn(str(runtime_config / "hosts.json"), ui_child["command"])
         persisted = (
             Path(self.data_dir) / "ui/.config/gpu-tuner/browser-sessions.json"
         )
@@ -156,9 +165,10 @@ class PasswordEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(result, 1)
         self.assertEqual(len(captured), 2)
-        for child in captured:
-            self.assertEqual(child["env"]["GPU_TUNER_BIND"], "10.0.0.9")
-            self.assertEqual(child["env"]["GPU_TUNER_LAN_IP"], "10.0.0.9")
+        ui_child = captured[1]
+        self.assertEqual(ui_child["env"]["GPU_TUNER_BIND"], "10.0.0.9")
+        self.assertEqual(ui_child["env"]["GPU_TUNER_LAN_IP"], "10.0.0.9")
+        self.assertNotIn("GPU_TUNER_BIND", captured[0]["env"])
 
     def test_set_password_command_reads_only_stdin(self):
         env = os.environ.copy()

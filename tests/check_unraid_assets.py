@@ -96,8 +96,8 @@ def check_plg(data):
     archive = archives[0]
     require(
         (archive.findtext("URL") or "").strip()
-        == "https://github.com/0sy/gpu-tuner-unraid-plugin/archive/refs/heads/main.tar.gz",
-        "PLG archive must use a URL child pointing at the project's main branch tarball",
+        == f"https://github.com/0sy/gpu-tuner-unraid-plugin/archive/refs/tags/{version}.tar.gz",
+        "PLG archive must use a URL child pointing at the immutable release tag tarball",
     )
     require(archive.get("URL") is None, "Unraid ignores a URL attribute on FILE; use <URL> child")
     require(archive.get("Run") is None, "Archive download FILE must not execute")
@@ -111,7 +111,16 @@ def check_plg(data):
     install_scripts = inline_scripts.get("install", [])
     require(len(install_scripts) == 1, "PLG needs one inline install script")
     install = install_scripts[0]
-    for required in ("tar -xzf", "plugin/scripts/install.sh", version, "mktemp -d"):
+    for required in (
+        "tar -xzf",
+        "--no-same-owner",
+        "--no-same-permissions",
+        "refusing source archive",
+        "missing or unsafe source archive",
+        "plugin/scripts/install.sh",
+        version,
+        "mktemp -d",
+    ):
         require(required in install, f"Install script missing {required!r}")
 
     remove_scripts = []
@@ -174,8 +183,21 @@ def check_page_and_scripts():
         "source-*.tar.gz",
         "Persistent settings and saved GPU state remain",
         "rc.local_shutdown",
+        "/run/gpu-tuner",
+        "Retained files include the WebUI password hash",
     ):
         require(required in remove_script, f"remove.sh missing {required!r}")
+
+    reset_helper = (ROOT / "plugin/sbin/gpu-tuner-reset-password").read_text()
+    require("must be run as root" in reset_helper, "reset helper must require root")
+
+    rc_script = (ROOT / "plugin/rc.d/rc.gpu-tuner").read_text()
+    for required in ("/proc/$pid/cmdline", "/proc/$pid/task/$pid/children", "LOGFILE}.1"):
+        require(required in rc_script, f"rc.gpu-tuner missing {required!r}")
+
+    install_script = (ROOT / "plugin/scripts/install.sh").read_text()
+    for required in ('SERVICE_USER="gpu-tuner"', "useradd", "groupadd"):
+        require(required in install_script, f"install.sh missing {required!r}")
 
     default_cfg = (ROOT / "plugin/emhttp/plugins/gpu-tuner/default.cfg").read_text()
     for required in ('PORT="8765"', 'PUBLIC_URL=""', 'LAN_IP=""', 'BIND_IP=""'):

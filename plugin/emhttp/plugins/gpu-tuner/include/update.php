@@ -187,13 +187,6 @@ $gpuTunerFallback = static function ($key) use ($gpuTunerPrevious, $gpuTunerDefa
     if (!is_string($candidate)) {
         return $gpuTunerDefaults[$key];
     }
-    if ($key === 'PUBLIC_URL') {
-        // Preserve a previously saved URL even if the validator helper is temporarily missing.
-        if (preg_match('/[\x00-\x20\x7f"\\\\]/', $candidate)) {
-            return $gpuTunerDefaults[$key];
-        }
-        return $candidate;
-    }
     $canonical = $gpuTunerValidators[$key]($candidate);
     return $canonical !== null ? $canonical : $gpuTunerDefaults[$key];
 };
@@ -202,14 +195,44 @@ if (!isset($_POST) || !is_array($_POST)) {
     $_POST = [];
 }
 
-// Only the plugin settings fields may be written to gpu-tuner.cfg.
+// Only the plugin settings fields may be written to gpu-tuner.cfg, and Unraid's
+// update.php must be writing our own config file with our own apply command.
 $gpuTunerAllowed = array_keys($gpuTunerDefaults);
+$gpuTunerTargetFile = $_POST['#file'] ?? null;
+$gpuTunerValidFiles = [
+    'gpu-tuner/gpu-tuner.cfg',
+    '/boot/config/plugins/gpu-tuner/gpu-tuner.cfg',
+];
+if (!is_string($gpuTunerTargetFile) || !in_array($gpuTunerTargetFile, $gpuTunerValidFiles, true)) {
+    $save = false;
+    unset($_POST['#command'], $_POST['#arg'], $_POST['#env']);
+    $gpuTunerLog('unexpected settings file target ignored');
+} else {
+    $gpuTunerCommand = $_POST['#command'] ?? null;
+    if ($gpuTunerCommand !== null && $gpuTunerCommand !== '/plugins/gpu-tuner/scripts/apply') {
+        unset($_POST['#command'], $_POST['#arg'], $_POST['#env']);
+        $gpuTunerLog('unexpected settings command ignored');
+    }
+}
+
+// Ignore Unraid update.php directives that could alter the write format or supply
+// attacker-controlled default values. Keep only the directives this form emits.
 foreach (array_keys($_POST) as $key) {
     if (!is_string($key)) {
         unset($_POST[$key]);
         continue;
     }
-    if ($key === '' || ($key[0] !== '#' && !in_array($key, $gpuTunerAllowed, true))) {
+    if ($key === '') {
+        unset($_POST[$key]);
+        continue;
+    }
+    if ($key[0] === '#') {
+        if (!in_array($key, ['#file', '#include', '#command', '#default'], true)) {
+            unset($_POST[$key]);
+        }
+        continue;
+    }
+    if (!in_array($key, $gpuTunerAllowed, true)) {
         unset($_POST[$key]);
     }
 }
@@ -221,25 +244,29 @@ if (isset($keys) && is_array($keys)) {
     }
 }
 
-// The Default button asks update.php to substitute default.cfg values; do not override it.
-if (!isset($_POST['#default'])) {
-    foreach ($gpuTunerAllowed as $key) {
-        if (!array_key_exists($key, $_POST)) {
-            $_POST[$key] = $gpuTunerFallback($key);
-            continue;
-        }
-        $raw = $_POST[$key];
-        if (!is_string($raw)) {
-            $gpuTunerLog("invalid $key ignored; keeping previous value");
-            $_POST[$key] = $gpuTunerFallback($key);
-            continue;
-        }
-        $canonical = $gpuTunerValidators[$key]($raw);
-        if ($canonical === null) {
-            $gpuTunerLog("invalid $key ignored; keeping previous value");
-            $_POST[$key] = $gpuTunerFallback($key);
-        } else {
-            $_POST[$key] = $canonical;
-        }
+// The Default button makes Unraid's update.php substitute default values after this
+// include. Supply our own safe defaults and never trust POST #defaults/#defaultfile.
+if (isset($_POST['#default'])) {
+    $default = $gpuTunerDefaults;
+    unset($_POST['#defaultfile'], $_POST['#defaults']);
+}
+
+foreach ($gpuTunerAllowed as $key) {
+    if (!array_key_exists($key, $_POST)) {
+        $_POST[$key] = $gpuTunerFallback($key);
+        continue;
+    }
+    $raw = $_POST[$key];
+    if (!is_string($raw)) {
+        $gpuTunerLog("invalid $key ignored; keeping previous value");
+        $_POST[$key] = $gpuTunerFallback($key);
+        continue;
+    }
+    $canonical = $gpuTunerValidators[$key]($raw);
+    if ($canonical === null) {
+        $gpuTunerLog("invalid $key ignored; keeping previous value");
+        $_POST[$key] = $gpuTunerFallback($key);
+    } else {
+        $_POST[$key] = $canonical;
     }
 }

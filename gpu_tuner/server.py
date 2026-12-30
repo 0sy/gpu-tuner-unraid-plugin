@@ -20,8 +20,11 @@ import os
 import re
 import secrets
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,25 +55,65 @@ def config_dir():
     # ~/.config on purpose, not $XDG_CONFIG_HOME: a snap-launched terminal points that at
     # ~/snap/<app>/…, and `gpu-tuner open` from the launcher must find the same token dir.
     path = os.path.join(os.path.expanduser("~"), ".config", "gpu-tuner")
-    os.makedirs(os.path.join(path, "nonces"), mode=0o700, exist_ok=True)
-    os.chmod(path, 0o700)
+    nonces = os.path.join(path, "nonces")
+    os.makedirs(nonces, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+        os.chmod(nonces, 0o700)
+    except OSError:
+        pass
     return path
+
+
+def _read_small_text_file(path, limit):
+    """Read a small regular file without following symlinks; fail closed on anything odd."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        with os.fdopen(fd, "r", encoding="ascii") as f:
+            fd = None
+            return f.read(limit + 1)
+    except (OSError, UnicodeError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def desktop_auth_enabled():
+    return os.environ.get("GPU_TUNER_DESKTOP_AUTH", "1").strip() != "0"
 
 
 def session_token():
     path = os.path.join(config_dir(), "token")
-    try:
-        with open(path) as f:
-            tok = f.read().strip()
-        if len(tok) >= 32:
-            os.chmod(path, 0o600)
+    stored = _read_small_text_file(path, 256)
+    if stored is not None:
+        tok = stored.strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", tok):
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
             return tok
-    except FileNotFoundError:
-        pass
     tok = secrets.token_urlsafe(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(tok)
+    directory = config_dir()
+    fd, temporary = tempfile.mkstemp(prefix=".token-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(tok)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     return tok
 
 
@@ -88,7 +131,10 @@ def redeem_nonce(nonce):
     for name in os.listdir(ndir):                     # sweep anything stale while we are here
         p = os.path.join(ndir, name)
         try:
-            if now - os.stat(p).st_mtime > NONCE_TTL_S and name != nonce:
+            info = os.lstat(p)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if now - info.st_mtime > NONCE_TTL_S and name != nonce:
                 os.unlink(p)
         except OSError:
             pass
@@ -96,7 +142,10 @@ def redeem_nonce(nonce):
         return False
     path = os.path.join(ndir, nonce)
     try:
-        fresh = now - os.stat(path).st_mtime <= NONCE_TTL_S
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        fresh = now - info.st_mtime <= NONCE_TTL_S
         os.unlink(path)
         return fresh
     except OSError:
@@ -181,6 +230,7 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
         import ipaddress
         lan_ip = str(ipaddress.IPv4Address(lan_ip))
         allowed_hosts.add(f"{lan_ip}:{port}")
+    token = token or ""
     public_url = os.environ.get("GPU_TUNER_PUBLIC_URL", "").strip()
     public_host = public_url_host(public_url)
 
@@ -204,24 +254,35 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
         def _send(self, code, body, ctype="application/json", extra=()):
             # allow_nan=False: one NaN would make the browser's JSON.parse throw and blank the page
             data = body if isinstance(body, bytes) else json.dumps(body, allow_nan=False).encode()
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy",
-                             "default-src 'none'; script-src 'self'; style-src 'self'; "
-                             "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
-                             "form-action 'none'; frame-ancestors 'none'")
-            refresh = getattr(self, "_remembered_token", None)
-            if refresh and not any(k.lower() == "set-cookie" for k, _ in extra):
-                self.send_header("Set-Cookie", self._browser_cookie(refresh, True))
-            for k, v in extra:
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=()")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+                if (
+                    urlsplit(public_url).scheme == "https"
+                    and self.headers.get("Host") == public_host
+                ):
+                    self.send_header("Strict-Transport-Security", "max-age=31536000")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                 "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+                                 "form-action 'none'; frame-ancestors 'none'")
+                refresh = getattr(self, "_remembered_token", None)
+                if refresh and not any(k.lower() == "set-cookie" for k, _ in extra):
+                    self.send_header("Set-Cookie", self._browser_cookie(refresh, True))
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(data)
+            except OSError:
+                # A client that disconnects mid-response must not fill the service log with traces.
+                pass
 
         def _authed(self):
             jar = cookies.SimpleCookie()
@@ -232,7 +293,7 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
             got = jar.get(cookie)
             if got is None:
                 return False
-            if hmac.compare_digest(got.value, token):
+            if token and hmac.compare_digest(got.value, token):
                 return True
             if not browser_sessions.valid(got.value, self._password_credential()):
                 return False
@@ -254,13 +315,13 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
 
         def _password_credential(self):
             """Read the current credential without performing password hashing."""
-            try:
-                with open(os.path.join(config_dir(), "password.hash"), encoding="ascii") as f:
-                    stored = f.read(256).strip()
+            stored = _read_small_text_file(
+                os.path.join(config_dir(), "password.hash"), 256
+            )
+            if stored is not None:
+                stored = stored.strip()
                 if valid_password_hash(stored):
                     return stored
-            except (OSError, ValueError, UnicodeError):
-                pass
             return None
 
         def _gate(self):
@@ -269,6 +330,38 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
                 return False
             return True
 
+        def _split_target(self):
+            try:
+                return urlsplit(self.path)
+            except ValueError:
+                self._send(400, {"error": "bad request"})
+                return None
+
+        def setup(self):
+            super().setup()
+            self._connection_timer = threading.Timer(15.0, self._abort_connection)
+            self._connection_timer.daemon = True
+            self._connection_timer.start()
+
+        def finish(self):
+            timer = getattr(self, "_connection_timer", None)
+            if timer is not None:
+                timer.cancel()
+            try:
+                super().finish()
+            except OSError:
+                pass
+
+        def _abort_connection(self):
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                self.connection.close()
+            except OSError:
+                pass
+
         def _static_body(self, name):
             with open(os.path.join(WEB, name), "rb") as f:
                 return f.read()
@@ -276,10 +369,12 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
         def do_GET(self):
             if not self._gate():
                 return
-            url = urlsplit(self.path)
+            url = self._split_target()
+            if url is None:
+                return
             qs = parse_qs(url.query)
             if url.path == "/" and "nonce" in qs:
-                if redeem_nonce(qs["nonce"][0]):
+                if token and redeem_nonce(qs["nonce"][0]):
                     self._send(303, b"", "text/plain", extra=(
                         ("Location", "/"),
                         ("Set-Cookie", f"{cookie}={token}; HttpOnly; SameSite=Strict{self._cookie_security()}; Path=/")))
@@ -339,10 +434,6 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
                 self._send(400, {"error": "invalid request"})
                 return
 
-            if not login_limiter.allow():
-                self._send(429, {"error": "too many login attempts"})
-                return
-
             try:
                 body = json.loads(self.rfile.read(length))
                 if (not isinstance(body, dict) or "password" not in body
@@ -367,10 +458,16 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
                 self._send(503, {"error": "password authentication unavailable"})
                 return
 
+            client = self.client_address[0]
+            if not login_limiter.allow(client):
+                self._send(429, {"error": "too many login attempts"})
+                return
+
             if not verify_password(password, stored):
                 self._send(401, {"error": "invalid credentials"})
                 return
 
+            login_limiter.reset(client)
             browser_token = browser_sessions.create(
                 stored, remember=remember,
             )
@@ -386,7 +483,10 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
         def do_POST(self):
             if not self._gate():
                 return
-            if urlsplit(self.path).path == "/api/login":
+            url = self._split_target()
+            if url is None:
+                return
+            if url.path == "/api/login":
                 self._password_login()
                 return
             if not self._authed():
@@ -395,7 +495,7 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
             if self.headers.get("Origin") not in origins:
                 self._send(403, {"error": "cross-origin request refused"})
                 return
-            if urlsplit(self.path).path == "/api/logout":
+            if url.path == "/api/logout":
                 jar = cookies.SimpleCookie()
                 try:
                     jar.load(self.headers.get("Cookie", ""))
@@ -403,7 +503,9 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
                     self._send(400, {"error": "invalid cookie"})
                     return
                 current = jar.get(cookie)
-                if current is not None and not hmac.compare_digest(current.value, token):
+                if current is not None and (
+                    not token or not hmac.compare_digest(current.value, token)
+                ):
                     browser_sessions.revoke(current.value)
                 self._send(
                     200,
@@ -414,7 +516,7 @@ def make_handler(h: hub.Hub, token: str, port: int, cookie: str = COOKIE, demo: 
                     ),),
                 )
                 return
-            if urlsplit(self.path).path != "/api/apply":
+            if url.path != "/api/apply":
                 self._send(404, {"error": "not found"})
                 return
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -454,12 +556,50 @@ def make_link(host, socket_path):
     return hub.NodeLink(host, hosts.local_argv(socket_path))
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with a hard cap on concurrent client connections."""
+
+    daemon_threads = True
+    request_queue_size = 64
+    max_connections = 64
+
+    def __init__(self, server_address, RequestHandlerClass, *args, **kwargs):
+        self._connection_slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(server_address, RequestHandlerClass, *args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._connection_slots.acquire(blocking=False):
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def cmd_serve(args):
     if args.demo:
         from . import demo
         return demo.serve(args.port or demo.DEMO_PORT)
     args.port = args.port or DEFAULT_PORT
-    token = session_token()
+    use_desktop_auth = desktop_auth_enabled()
+    token = session_token() if use_desktop_auth else ""
     try:
         machines = hosts.load_hosts(args.hosts)
     except hosts.HostsError as e:
@@ -468,14 +608,16 @@ def cmd_serve(args):
     h.start()
     bind = os.environ.get("GPU_TUNER_BIND", "127.0.0.1").strip() or "127.0.0.1"
     try:
-        httpd = ThreadingHTTPServer((bind, args.port), make_handler(h, token, args.port))
+        httpd = BoundedThreadingHTTPServer(
+            (bind, args.port), make_handler(h, token, args.port)
+        )
     except OSError as e:
         h.stop()
         sys.exit(f"gpu-tuner: cannot listen on {bind}:{args.port}: {e}")
-    httpd.daemon_threads = True
     names = ", ".join(m["id"] + (f" (ssh {m['ssh']})" if m["ssh"] else "") for m in machines)
+    sign_in = "sign in with: gpu-tuner open" if use_desktop_auth else "sign in with the WebUI password"
     print(f"gpu-tuner {__version__} on http://{bind}:{args.port}/  managing {names}\n"
-          f"sign in with: gpu-tuner open", flush=True)
+          f"{sign_in}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

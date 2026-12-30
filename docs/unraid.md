@@ -52,9 +52,10 @@ from the cached archive on flash. Your settings, GPU state and password hash sta
 survive updates and reboots.
 
 To uninstall, use **Plugins → Installed Plugins → GPU Tuner → Remove**. Removal stops the
-service and deletes installed program files and cached archives, but deliberately leaves
-`/boot/config/plugins/gpu-tuner/` in place so settings and saved GPU state are not lost. Delete
-that directory manually for a clean slate.
+service, deletes installed program files, cached archives and the `/run/gpu-tuner` runtime
+directory, but deliberately leaves `/boot/config/plugins/gpu-tuner/` in place so settings and
+saved GPU state are not lost. Retained files include the password hash, remembered-session
+digests, `hosts.json` and any SSH private key; delete that directory manually for a clean slate.
 
 ## Settings page
 
@@ -104,7 +105,9 @@ container, bridge network or port mapping to configure. By default the WebUI bin
 detected LAN IPv4 address on the configured port. Set **Listen IP** (`BIND_IP`) to bind a
 different local IP (for example a custom bridge interface such as `br0`), `0.0.0.0` to listen
 on all interfaces, or `127.0.0.1` for localhost only. If the host's IP address changes, restart
-the service so it binds the new address, or set an explicit `BIND_IP`.
+the service so it binds the new address, or set an explicit `BIND_IP`. If no usable host IP can
+be detected and `BIND_IP` is blank, the service fails closed by binding `127.0.0.1` instead of
+exposing every interface; set `LAN_IP` or `BIND_IP` explicitly to enable remote access.
 
 The WebUI remains protected by the password login, Host checks and Origin checks. The Host and
 Origin of a browser request must match one of:
@@ -126,6 +129,21 @@ address) or **WebUI URL** explicitly in **Settings → GPU Tuner** and apply.
 HTTP and HTTPS URLs with IP addresses or DNS names are supported. Credentials, paths beyond
 `/`, queries and fragments are rejected. If `PUBLIC_URL` uses HTTPS, cookies for that public
 host receive the `Secure` flag. Forwarded headers do not expand the allowed hosts or origins.
+
+### Security notes
+
+- The WebUI serves plain HTTP on its listen address. The password and session cookie are not
+  encrypted in transit unless traffic goes through an HTTPS reverse proxy or VPN. Use the
+  built-in **WebUI URL** setting with an HTTPS reverse proxy before exposing access beyond a
+  trusted LAN, or bind `127.0.0.1` for localhost-only access.
+- The WebUI runs as a dedicated unprivileged `gpu-tuner` account created by the plugin
+  installer on each boot. The root control daemon only accepts connections from root and that
+  dedicated account. Plugin mode disables the desktop nonce/token sign-in path and accepts only
+  password-authenticated browser sessions.
+- The Unraid flash drive is FAT and cannot reliably enforce Unix file permissions. Anyone who
+  can read or modify `/boot/config/plugins/gpu-tuner/` or the flash share can read the password
+  hash, remembered-session digests, `hosts.json` and optional SSH private keys, or alter plugin
+  files. Restrict access to the Unraid flash share and physical USB device accordingly.
 
 ### Reverse proxy (Nginx Proxy Manager)
 
@@ -222,7 +240,8 @@ ephemeral in the runtime directory.
 Keep this directory when updating. Do not share it between running systems or publish
 credential files in support requests. The flash drive is FAT, so file permissions are best
 effort on flash; the plugin still creates and validates its own directories and files, and the
-WebUI runs as the unprivileged `nobody` account from its `/run/gpu-tuner/ui` runtime HOME.
+WebUI runs as the dedicated unprivileged `gpu-tuner` account (created by the plugin installer
+on each boot) from its `/run/gpu-tuner/ui` runtime HOME.
 
 ## Updates and backups
 

@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PHP = shutil.which("php")
-VERSION = "1.3.1-unraid.1-beta.10"
+VERSION = "1.3.1-unraid.1-beta.11"
 
 
 class ShellSyntaxTests(unittest.TestCase):
@@ -190,6 +190,9 @@ class PluginInstallScriptTests(unittest.TestCase):
         archive = data / f"source-{VERSION}.tar.gz"
         archive.write_bytes(b"cached")
         shutdown = Path(self.root, "etc/rc.d/rc.local_shutdown")
+        runtime_secret = Path(self.root, "run/gpu-tuner/ui/.config/gpu-tuner/password.hash")
+        runtime_secret.parent.mkdir(parents=True, exist_ok=True)
+        runtime_secret.write_text("runtime-only")
 
         result = self.run_script(ROOT / "plugin/scripts/remove.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -201,10 +204,12 @@ class PluginInstallScriptTests(unittest.TestCase):
             archive,
         ):
             self.assertFalse(path.exists(), f"should be removed: {path}")
+        self.assertFalse(runtime_secret.exists())
         self.assertNotIn("gpu-tuner", shutdown.read_text())
         self.assertTrue(cfg.is_file())
         self.assertIn('PORT="9002"', cfg.read_text())
         self.assertTrue((data / "config/config.json").is_file())
+        self.assertIn("password hash", result.stdout)
 
 
 def run_php_driver(driver, env=None):
@@ -260,8 +265,10 @@ function write_log($message) {{
 }}
 $keys = json_decode(file_get_contents({json.dumps(str(keys_file))}), true);
 $_POST = json_decode(file_get_contents({json.dumps(str(post_file))}), true);
+$save = true;
+$default = null;
 include {json.dumps(str(include))};
-echo json_encode(['post' => $_POST, 'keys' => $keys]);
+echo json_encode(['post' => $_POST, 'keys' => $keys, 'save' => $save, 'default' => $default]);
 """
         result = run_php_driver(driver)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -400,25 +407,30 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
         }
         hostile = 'https://good.example"\nLAN_IP="1.2.3.4'
         post = {
+            "#file": "gpu-tuner/gpu-tuner.cfg",
+            "#command": "/plugins/gpu-tuner/scripts/apply",
             "PORT": ["8765"],
             "PUBLIC_URL": hostile,
             "LAN_IP": "",
             "BIND_IP": "",
             "EVIL": "x",
-            "#note": "kept",
+            "#note": "dropped",
         }
         keys = dict(previous, EVIL_KEY="y")
         data, raw = self.run_include(post, keys)
         self.assertNotIn("EVIL", data["post"])
         self.assertNotIn("EVIL_KEY", data["keys"])
-        self.assertEqual(data["post"]["#note"], "kept")
+        self.assertNotIn("#note", data["post"])
+        self.assertTrue(data["save"])
+        self.assertEqual(data["post"]["#file"], "gpu-tuner/gpu-tuner.cfg")
+        self.assertEqual(data["post"]["#command"], "/plugins/gpu-tuner/scripts/apply")
         self.assertEqual(data["post"]["PORT"], "9000")
         self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
         self.assertEqual(data["post"]["LAN_IP"], "")
         self.assertEqual(data["post"]["BIND_IP"], "")
         self.assertNotIn("\nLAN_IP", raw.replace("\\n", "\n"))
 
-    def test_default_submission_skips_validation_override(self):
+    def test_default_submission_uses_safe_defaults_and_still_validates(self):
         previous = {
             "PORT": "9000",
             "PUBLIC_URL": "https://good.example",
@@ -426,17 +438,70 @@ echo json_encode(['post' => $_POST, 'keys' => $keys]);
             "BIND_IP": "10.0.0.6",
         }
         post = {
+            "#file": "gpu-tuner/gpu-tuner.cfg",
+            "#command": "/plugins/gpu-tuner/scripts/apply",
             "#default": "Default",
+            "#defaultfile": "/etc/passwd",
+            "#defaults[PORT]": "9999",
             "PORT": "80",
             "PUBLIC_URL": "bad",
             "LAN_IP": "bad",
             "BIND_IP": "bad",
         }
         data, _ = self.run_include(post, previous)
-        self.assertEqual(data["post"]["PORT"], "80")
-        self.assertEqual(data["post"]["PUBLIC_URL"], "bad")
-        self.assertEqual(data["post"]["BIND_IP"], "bad")
-        self.assertFalse(self.log.exists())
+        self.assertEqual(
+            data["default"],
+            {
+                "PORT": "8765",
+                "PUBLIC_URL": "",
+                "LAN_IP": "",
+                "BIND_IP": "",
+            },
+        )
+        self.assertEqual(data["post"]["PORT"], "9000")
+        self.assertEqual(data["post"]["PUBLIC_URL"], "https://good.example")
+        self.assertEqual(data["post"]["LAN_IP"], "10.0.0.5")
+        self.assertEqual(data["post"]["BIND_IP"], "10.0.0.6")
+        self.assertNotIn("#defaultfile", data["post"])
+        self.assertNotIn("#defaults[PORT]", data["post"])
+        self.assertIn("invalid PORT", self.log.read_text())
+
+    def test_rejects_other_config_target_and_command(self):
+        previous = {
+            "PORT": "9000",
+            "PUBLIC_URL": "https://good.example",
+            "LAN_IP": "10.0.0.5",
+            "BIND_IP": "10.0.0.6",
+        }
+        data, _ = self.run_include(
+            {
+                "#file": "/boot/config/plugins/other/other.cfg",
+                "#command": "/plugins/other/scripts/evil",
+                "PORT": "9000",
+            },
+            previous,
+        )
+        self.assertFalse(data["save"])
+        self.assertNotIn("#command", data["post"])
+        self.assertIn("unexpected settings file target", self.log.read_text())
+
+        data, _ = self.run_include(
+            {
+                "#file": "gpu-tuner/gpu-tuner.cfg",
+                "#command": "/plugins/other/scripts/evil",
+                "#arg[1]": "bad",
+                "#section": "evil",
+                "#cleanup": "1",
+                "PORT": "9000",
+            },
+            previous,
+        )
+        self.assertTrue(data["save"])
+        self.assertNotIn("#command", data["post"])
+        self.assertNotIn("#arg[1]", data["post"])
+        self.assertNotIn("#section", data["post"])
+        self.assertNotIn("#cleanup", data["post"])
+        self.assertIn("unexpected settings command", self.log.read_text())
 
     def test_whitespace_only_or_empty_url_handling(self):
         previous = {

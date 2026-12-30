@@ -12,7 +12,7 @@ $gpuTunerVarIni = defined('GPU_TUNER_VAR_INI')
     : '/var/local/emhttp/var.ini';
 
 $gpuTunerSettings = ['PORT' => '8765', 'PUBLIC_URL' => '', 'LAN_IP' => '', 'BIND_IP' => ''];
-$gpuTunerConfigText = @file_get_contents(rtrim($gpuTunerDataDir, '/') . '/gpu-tuner.cfg');
+$gpuTunerConfigText = @file_get_contents(rtrim($gpuTunerDataDir, '/') . '/gpu-tuner.cfg', false, null, 0, 65536);
 if (is_string($gpuTunerConfigText)) {
     foreach (preg_split('/\r?\n/', $gpuTunerConfigText) as $line) {
         if (preg_match('/^\s*([A-Za-z0-9_]+)\s*=\s*"(.*)"\s*$/', $line, $match)) {
@@ -150,7 +150,7 @@ No WebUI password is set yet. Set a password below, then open the WebUI at the c
     var endpoint = '/plugins/gpu-tuner/include/exec.php';
     var csrf = (typeof csrf_token !== 'undefined' && csrf_token)
         ? csrf_token
-        : <?php echo json_encode($gpuTunerCsrf); ?>;
+        : <?php echo json_encode($gpuTunerCsrf, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 
     var statusEl = document.getElementById('gpu-tuner-status');
     var webuiLink = document.getElementById('gpu-tuner-webui-link');

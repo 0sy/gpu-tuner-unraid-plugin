@@ -27,6 +27,21 @@ class LoginLimiterTests(unittest.TestCase):
         with patch("gpu_tuner.login_limit.time.monotonic", return_value=160):
             self.assertTrue(limiter.allow())
 
+    def test_clients_have_independent_buckets(self):
+        limiter = LoginLimiter(max_attempts=2)
+
+        self.assertTrue(limiter.allow("192.0.2.1"))
+        self.assertTrue(limiter.allow("192.0.2.1"))
+        self.assertFalse(limiter.allow("192.0.2.1"))
+        self.assertTrue(limiter.allow("192.0.2.2"))
+
+    def test_reset_clears_one_client(self):
+        limiter = LoginLimiter(max_attempts=1)
+        self.assertTrue(limiter.allow("192.0.2.1"))
+        self.assertFalse(limiter.allow("192.0.2.1"))
+        limiter.reset("192.0.2.1")
+        self.assertTrue(limiter.allow("192.0.2.1"))
+
     def test_instances_are_independent(self):
         first = LoginLimiter(max_attempts=1)
         second = LoginLimiter(max_attempts=1)

@@ -21,6 +21,7 @@ from gpu_tuner.unraid_plugin import (
     parse_ini_text,
     prepare_ui_runtime,
     resolve_bind_addresses,
+    resolve_ui_account,
     set_password,
     sync_browser_sessions_to_flash,
     validate_existing_state,
@@ -110,6 +111,16 @@ class DataInitializationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.data_dir = str(Path(self.temp.name) / "data")
+
+    def test_refuses_symlinked_data_directory(self):
+        root = Path(self.temp.name) / "data"
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        root.mkdir()
+        (root / "ui").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(RuntimeError):
+            initialize_data(self.data_dir, os.getuid(), os.getgid())
+        self.assertFalse((outside / ".config").exists())
 
     def test_initializes_directories_and_config(self):
         paths = initialize_data(self.data_dir, os.getuid(), os.getgid())
@@ -250,6 +261,13 @@ class PluginSettingsTests(unittest.TestCase):
             },
         )
 
+    def test_symlinked_settings_file_rejected(self):
+        target = Path(self.temp.name) / "outside.cfg"
+        target.write_text('PORT="8765"\n')
+        self.cfg.symlink_to(target)
+        with self.assertRaises(RuntimeError):
+            load_plugin_settings(str(self.cfg))
+
     def test_invalid_port_rejected(self):
         for value in ("80", "70000", "abc", "123456", ""):
             with self.subTest(value=value):
@@ -316,7 +334,7 @@ class PluginSettingsTests(unittest.TestCase):
         )
         self.assertEqual(
             resolve_bind_addresses(settings, ""),
-            ("0.0.0.0", ""),
+            ("127.0.0.1", ""),
         )
 
     def test_resolve_bind_addresses_explicit_overrides(self):
@@ -413,6 +431,15 @@ class PluginSettingsTests(unittest.TestCase):
             self.assertEqual(detect_lan_ip(), "")
 
 
+class ServiceAccountTests(unittest.TestCase):
+    def test_root_fails_closed_when_service_account_missing(self):
+        with patch("pwd.getpwnam", side_effect=KeyError), patch(
+            "gpu_tuner.unraid_plugin.os.geteuid", return_value=0
+        ):
+            with self.assertRaises(RuntimeError):
+                resolve_ui_account("gpu-tuner")
+
+
 class PasswordTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -453,6 +480,15 @@ class PasswordTests(unittest.TestCase):
         self.hash_path.symlink_to(target)
         with self.assertRaises(RuntimeError):
             validate_password_file(self.data_dir)
+
+    def test_symlink_state_file_rejected(self):
+        state_path = Path(self.temp.name) / "data/state/state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        target = Path(self.temp.name) / "outside.json"
+        target.write_text(json.dumps(VALID_STATE))
+        state_path.symlink_to(target)
+        with self.assertRaises(RuntimeError):
+            validate_existing_state(self.data_dir)
 
 
 class CLITests(unittest.TestCase):
@@ -503,7 +539,7 @@ class CLITests(unittest.TestCase):
             )
         self.assertEqual(code, 0, err)
         supervise.assert_called_once_with(
-            self.data_dir, config, self.temp.name, socket_path, "nobody"
+            self.data_dir, config, self.temp.name, socket_path, "gpu-tuner"
         )
 
     def test_detect_ip_command(self):

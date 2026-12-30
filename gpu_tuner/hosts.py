@@ -26,6 +26,7 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,13 +136,18 @@ def load_hosts(path=HOSTS_FILE):
         return default_hosts()
     except OSError as e:
         raise HostsError(f"cannot open it: {e.strerror}") from None
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if st.st_uid != os.geteuid():
-            raise HostsError("it must be owned by you: it decides what this page runs ssh against")
-        if st.st_mode & 0o022:
-            raise HostsError("it must not be group- or world-writable (chmod 600)")
-        data = f.read(MAX_FILE + 1)
+    try:
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise HostsError("it must be a regular file")
+            if st.st_uid != os.geteuid():
+                raise HostsError("it must be owned by you: it decides what this page runs ssh against")
+            if st.st_mode & 0o022:
+                raise HostsError("it must not be group- or world-writable (chmod 600)")
+            data = f.read(MAX_FILE + 1)
+    except OSError as e:
+        raise HostsError(f"cannot read it: {e.strerror}") from None
     if len(data) > MAX_FILE:
         raise HostsError(f"it is over {MAX_FILE} bytes")
     try:

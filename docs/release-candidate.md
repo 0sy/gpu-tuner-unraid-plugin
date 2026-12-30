@@ -1,6 +1,6 @@
 # Unraid plugin release candidate
 
-Candidate version: `1.3.1-unraid.1-beta.10`, based on upstream GPU Tuner 1.3.1.
+Candidate version: `1.3.1-unraid.1-beta.11`, based on upstream GPU Tuner 1.3.1.
 
 This is a separate native Unraid plugin project; the Docker container version remains in
 `0sy/gpu-tuner-unraid` for existing Community Applications users. The plugin installs code
@@ -19,11 +19,21 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
   `/usr/local/emhttp/plugins/gpu-tuner/`, the service script, reset helper and shutdown hook;
   preserves persistent settings and state on flash and gives the unprivileged WebUI a
   writable runtime HOME under `/run/gpu-tuner/ui` because the FAT flash mount is not
-  traversable by `nobody`.
+  traversable by the service account.
 - LAN IP detection ignores unusable IPv4 addresses (including `0.0.0.0/8`) and prefers the
   default-route source; settings validation rejects unusable `LAN_IP` values.
 - The WebUI binds the host's detected LAN IP by default. `BIND_IP` lets users choose a
-  different local IP, `0.0.0.0`, or `127.0.0.1`.
+  different local IP, `0.0.0.0`, or `127.0.0.1`; if detection fails it falls back to
+  `127.0.0.1`, not `0.0.0.0`.
+- The WebUI runs as a dedicated `gpu-tuner` service account, with sanitized child environments,
+  isolated Python mode, plugin-mode desktop-auth disabled, per-client login throttling, bounded
+  HTTP connections/request deadlines, and hardened token/log handling.
+- Settings validation rejects alternate `#file`/`#command` targets and attacker-supplied
+  `#defaults`/`#defaultfile`; data paths reject symlinks and daemon writes use atomic unique
+  temp files. The service PID is verified against `/proc/<pid>/cmdline` and forced stops clean
+  up tracked children.
+- The plugin source archive is pinned to the immutable release tag, must be a regular bounded
+  file, and archive members are validated before extraction.
 - The settings page shows a prominent Open WebUI link at the top using the live listen IP
   and current port, falling back to `PUBLIC_URL`.
 - The native plugin runs directly on the host network; no Docker bridge network or port
@@ -49,7 +59,7 @@ safe fan restoration on stop/shutdown, persistent flash state and validation of 
 ## Publication steps
 
 1. Push this repository (`0sy/gpu-tuner-unraid-plugin`) and its tagged release
-   `1.3.1-unraid.1-beta.10`.
+   `1.3.1-unraid.1-beta.11`.
 2. Verify the public plugin URL and icon with:
 
    ```bash

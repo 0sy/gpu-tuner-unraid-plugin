@@ -2,12 +2,36 @@
 
 import http.client
 import os
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
-from gpu_tuner.server import make_handler
+from gpu_tuner.server import make_handler, session_token
+
+
+class SessionTokenFileTests(unittest.TestCase):
+    def test_invalid_token_file_is_replaced_and_symlink_not_followed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            token_path = config / "token"
+            token_path.write_text("evil\r\nInjected: value")
+            with patch("gpu_tuner.server.config_dir", return_value=temp):
+                token = session_token()
+            self.assertRegex(token, r"^[A-Za-z0-9_-]{32,128}$")
+            self.assertEqual(token_path.read_text(), token)
+
+            outside = Path(temp) / "outside"
+            outside.write_text("keep")
+            token_path.unlink()
+            token_path.symlink_to(outside)
+            with patch("gpu_tuner.server.config_dir", return_value=temp):
+                token = session_token()
+            self.assertEqual(outside.read_text(), "keep")
+            self.assertFalse(token_path.is_symlink())
+            self.assertEqual(token_path.read_text(), token)
 
 
 class HTTPSecurityTests(unittest.TestCase):

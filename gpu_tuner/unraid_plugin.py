@@ -35,7 +35,7 @@ DEFAULT_DATA_DIR = "/boot/config/plugins/gpu-tuner"
 DEFAULT_RUN_DIR = "/run/gpu-tuner"
 DEFAULT_LIB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_PORT = 8765
-DEFAULT_UI_USER = "nobody"
+DEFAULT_UI_USER = "gpu-tuner"
 CONFIG_NAME = "gpu-tuner.cfg"
 PLUGIN_KEYS = ("PORT", "PUBLIC_URL", "LAN_IP", "BIND_IP")
 
@@ -60,14 +60,17 @@ def _chown(path, uid, gid):
 
 
 def resolve_ui_account(name=DEFAULT_UI_USER):
-    """Return (uid, gid) for the unprivileged account running the WebUI."""
+    """Return (uid, gid) for the dedicated unprivileged WebUI account."""
     try:
         entry = pwd.getpwnam(name)
         return entry.pw_uid, entry.pw_gid
     except KeyError:
         if os.geteuid() != 0:
+            # Tests and unprivileged development runs use the invoking account.
             return os.getuid(), os.getgid()
-        return 65534, 65534
+        raise RuntimeError(
+            f"GPU Tuner service account {name!r} does not exist; reinstall the plugin"
+        ) from None
 
 
 def data_paths(data_dir):
@@ -115,6 +118,23 @@ def _write_bytes_atomic(path, data, mode=0o600, uid=None, gid=None):
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def _ensure_directory(path, mode=0o700, uid=None, gid=None):
+    """Create/validate one real directory, refusing symlinks or file replacements."""
+    if os.path.lexists(path):
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError(f"Refusing unsafe plugin path (not a real directory): {path}")
+    else:
+        os.makedirs(path, mode=mode, exist_ok=True)
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError(f"Refusing unsafe plugin path (not a real directory): {path}")
+    if uid is not None:
+        _chown(path, uid, gid if gid is not None else uid)
+    _chmod(path, mode)
+    return path
 
 
 def _read_regular_file(path, max_bytes=1024 * 1024):
@@ -165,7 +185,8 @@ RUNTIME_FILE_LIMIT = 1024 * 1024
 
 def runtime_ui_home(run_dir=None):
     override = os.environ.get("GPU_TUNER_UI_HOME", "").strip()
-    if override:
+    if override and os.geteuid() != 0:
+        # Development/test override. The root supervisor ignores it and always uses run_dir.
         return os.path.abspath(override)
     return os.path.join(run_dir or DEFAULT_RUN_DIR, RUNTIME_UI_DIR)
 
@@ -212,7 +233,7 @@ def _copy_ssh_tree(src, dst, ui_uid, ui_gid):
 def prepare_ui_runtime(paths, run_dir, ui_uid, ui_gid):
     """Create a writable runtime HOME for the unprivileged WebUI.
 
-    Unraid's FAT flash mount is not traversable by ``nobody``. Persistent credentials
+    Unraid's FAT flash mount is not traversable by the service account. Persistent credentials
     stay on flash and are copied into tmpfs under ``/run/gpu-tuner/ui`` for the WebUI
     process. Browser sessions are copied back to flash by the root supervisor.
     """
@@ -251,6 +272,7 @@ def prepare_ui_runtime(paths, run_dir, ui_uid, ui_gid):
 
 
 def sync_browser_sessions_to_flash(runtime_config, paths, previous):
+    _ensure_directory(paths["credential_dir"], 0o700)
     runtime_path = os.path.join(runtime_config, "browser-sessions.json")
     data = _read_regular_file(runtime_path, 256 * 1024)
     if data is None or data == previous:
@@ -266,7 +288,9 @@ def sync_password_to_runtime(stored, ui_uid, ui_gid):
     runtime_config = os.path.join(
         runtime_ui_home(DEFAULT_RUN_DIR), ".config", "gpu-tuner"
     )
-    if not os.path.isdir(runtime_config):
+    if not os.path.isdir(runtime_config) or os.path.islink(runtime_config):
+        return
+    if os.path.islink(os.path.dirname(runtime_config)):
         return
     _write_bytes_atomic(
         os.path.join(runtime_config, "password.hash"),
@@ -280,47 +304,47 @@ def sync_password_to_runtime(stored, ui_uid, ui_gid):
 def initialize_data(data_dir, ui_uid, ui_gid):
     """Create persistent directories and the daemon config without losing user data."""
     paths = data_paths(data_dir)
-    os.makedirs(paths["root"], exist_ok=True)
-    _chmod(paths["root"], 0o711)
+    _ensure_directory(paths["root"], 0o711, 0, 0)
 
     for key in ("config", "state"):
-        os.makedirs(paths[key], exist_ok=True)
-        _chown(paths[key], 0, 0)
-        _chmod(paths[key], 0o700)
+        _ensure_directory(paths[key], 0o700, 0, 0)
 
-    os.makedirs(paths["ui"], exist_ok=True)
-    _chown(paths["ui"], ui_uid, ui_gid)
-    _chmod(paths["ui"], 0o700)
+    _ensure_directory(paths["ui"], 0o700, ui_uid, ui_gid)
 
     for directory in (
         os.path.join(paths["ui"], ".config"),
         paths["credential_dir"],
     ):
-        os.makedirs(directory, exist_ok=True)
-        _chown(directory, ui_uid, ui_gid)
-        _chmod(directory, 0o700)
+        _ensure_directory(directory, 0o700, ui_uid, ui_gid)
 
     config_path = paths["daemon_config"]
-    if not os.path.exists(config_path):
-        config = {
-            "allowed_uid": ui_uid,
-            "gpu_budget_w": None,
-            "interval_s": 2.0,
-        }
-        fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            json.dump(config, handle, indent=2)
-            handle.write("\n")
-    else:
+    if os.path.lexists(config_path):
+        info = os.lstat(config_path)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"Refusing unsafe daemon config path: {config_path}")
+        raw = _read_regular_file(config_path, 64 * 1024)
         try:
-            with open(config_path, encoding="utf-8") as handle:
-                config = json.load(handle)
-        except (OSError, ValueError):
+            config = json.loads(raw) if raw is not None else None
+        except (ValueError, UnicodeError):
             config = None
         if isinstance(config, dict) and config.get("allowed_uid") != ui_uid:
             # The socket is restricted to this uid; keep it in sync with the WebUI account.
             config["allowed_uid"] = ui_uid
             _write_json(config_path, config, 0o600)
+    else:
+        config = {
+            "allowed_uid": ui_uid,
+            "gpu_budget_w": None,
+            "interval_s": 2.0,
+        }
+        fd = os.open(
+            config_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        with os.fdopen(fd, "w") as handle:
+            json.dump(config, handle, indent=2)
+            handle.write("\n")
     _chmod(config_path, 0o600)
     return paths
 
@@ -328,11 +352,15 @@ def initialize_data(data_dir, ui_uid, ui_gid):
 def validate_existing_state(data_dir):
     """Refuse to start if persistent GPU settings are structurally unreadable."""
     path = data_paths(data_dir)["daemon_state"]
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return
-
-    with open(path, encoding="utf-8") as handle:
-        doc = json.load(handle)
+    raw = _read_regular_file(path, 1024 * 1024)
+    if raw is None:
+        raise RuntimeError(f"Cannot read state file {path}")
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeError) as exc:
+        raise RuntimeError(f"Invalid state file {path}: {exc}") from None
 
     if (
         not isinstance(doc, dict)
@@ -426,12 +454,14 @@ def validate_public_url(value):
 
 def load_plugin_settings(path):
     settings = {"PORT": str(DEFAULT_PORT), "PUBLIC_URL": "", "LAN_IP": "", "BIND_IP": ""}
-    try:
-        with open(path, encoding="utf-8") as handle:
-            raw = handle.read(64 * 1024)
-    except FileNotFoundError:
+    if not os.path.lexists(path):
         return settings
-    except OSError as exc:
+    raw_bytes = _read_regular_file(path, 64 * 1024)
+    if raw_bytes is None:
+        raise RuntimeError(f"Cannot read plugin settings {path}")
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeError as exc:
         raise RuntimeError(f"Cannot read plugin settings {path}: {exc}") from None
 
     parsed = parse_ini_text(raw)
@@ -478,10 +508,13 @@ def validate_password_file(data_dir):
     path = data_paths(data_dir)["password"]
     if not os.path.lexists(path):
         return False
-    if not os.path.isfile(path) or os.path.islink(path):
+    raw = _read_regular_file(path, 256)
+    if raw is None:
         raise RuntimeError("WebUI password file is not a regular file")
-    with open(path, encoding="ascii") as handle:
-        stored = handle.read().strip()
+    try:
+        stored = raw.decode("ascii").strip()
+    except UnicodeError:
+        raise RuntimeError("WebUI password hash is invalid") from None
     if not valid_password_hash(stored):
         raise RuntimeError("WebUI password hash is invalid")
     return True
@@ -492,15 +525,10 @@ def set_password(data_dir, password, ui_uid, ui_gid):
     validate_password(password)
     paths = data_paths(data_dir)
     directory = paths["credential_dir"]
-    os.makedirs(directory, exist_ok=True)
-    _chown(directory, ui_uid, ui_gid)
-    _chmod(directory, 0o700)
-    os.makedirs(paths["ui"], exist_ok=True)
-    _chown(paths["ui"], ui_uid, ui_gid)
-    _chmod(paths["ui"], 0o700)
-    parent = os.path.dirname(directory)
-    _chown(parent, ui_uid, ui_gid)
-    _chmod(parent, 0o700)
+    _ensure_directory(paths["root"], 0o711, 0, 0)
+    _ensure_directory(paths["ui"], 0o700, ui_uid, ui_gid)
+    _ensure_directory(os.path.dirname(directory), 0o700, ui_uid, ui_gid)
+    _ensure_directory(directory, 0o700, ui_uid, ui_gid)
 
     stored = hash_password(password)
     fd, temporary = tempfile.mkstemp(prefix=".password-", dir=directory)
@@ -594,7 +622,7 @@ def resolve_bind_addresses(settings, lan_ip):
         else:
             advertised_ip = bind_setting
     else:
-        listen_ip = lan_ip or "0.0.0.0"
+        listen_ip = lan_ip or "127.0.0.1"
         advertised_ip = lan_ip
     return listen_ip, advertised_ip
 
@@ -693,18 +721,34 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     # The container package used an initial-password variable. The native plugin sets the
     # password through its settings page, so never let an inherited stale value reach children.
     os.environ.pop("GPU_TUNER_INITIAL_PASSWORD", None)
-    env = os.environ.copy()
-    env.pop("GPU_TUNER_INITIAL_PASSWORD", None)
-    env["HOME"] = runtime_home
-    env["GPU_TUNER_BIND"] = bind_ip
+
+    # Do not pass the supervisor's full root environment to children. In particular the
+    # unprivileged WebUI must not inherit unrelated Unraid/WebGUI environment variables.
+    def base_child_env():
+        child_env = {}
+        for name in (
+            "PATH", "LANG", "LC_ALL", "LANGUAGE", "TZ", "LD_LIBRARY_PATH",
+        ):
+            value = os.environ.get(name)
+            if value:
+                child_env[name] = value
+        child_env.setdefault(
+            "PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        )
+        child_env.setdefault("LANG", "C.UTF-8")
+        return child_env
+
+    daemon_env = base_child_env()
+    daemon_env["HOME"] = os.environ.get("HOME", "/root")
+
+    ui_env = base_child_env()
+    ui_env["HOME"] = runtime_home
+    ui_env["GPU_TUNER_BIND"] = bind_ip
+    ui_env["GPU_TUNER_DESKTOP_AUTH"] = "0"
     if advertised_ip:
-        env["GPU_TUNER_LAN_IP"] = advertised_ip
-    else:
-        env.pop("GPU_TUNER_LAN_IP", None)
+        ui_env["GPU_TUNER_LAN_IP"] = advertised_ip
     if settings["PUBLIC_URL"]:
-        env["GPU_TUNER_PUBLIC_URL"] = settings["PUBLIC_URL"]
-    else:
-        env.pop("GPU_TUNER_PUBLIC_URL", None)
+        ui_env["GPU_TUNER_PUBLIC_URL"] = settings["PUBLIC_URL"]
 
     _remove_stale_socket(socket_path)
 
@@ -715,7 +759,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
         "--socket", socket_path,
     ]
     ui_cmd = [
-        sys.executable, os.path.join(lib_dir, "gpu-tuner"), "serve",
+        sys.executable, "-I", os.path.join(lib_dir, "gpu-tuner"), "serve",
         "--socket", socket_path,
         "--hosts", os.path.join(runtime_config, "hosts.json"),
         "--port", str(port),
@@ -747,7 +791,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
     )
     result = 0
     try:
-        daemon = subprocess.Popen(daemon_cmd, env=env)
+        daemon = subprocess.Popen(daemon_cmd, env=daemon_env)
         children.append(daemon)
         for _ in range(100):
             if stopping[0] or daemon.poll() is not None:
@@ -766,7 +810,7 @@ def supervise(data_dir, config_path, lib_dir, socket_path, ui_user=DEFAULT_UI_US
 
         ui = subprocess.Popen(
             ui_cmd,
-            env=env,
+            env=ui_env,
             preexec_fn=drop_privileges if os.geteuid() == 0 else None,
         )
         children.append(ui)

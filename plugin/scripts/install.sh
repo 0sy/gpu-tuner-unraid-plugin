@@ -60,6 +60,23 @@ check_container_conflict() {
 
 check_container_conflict
 
+# Unraid's root filesystem is recreated at boot, so ensure the dedicated service
+# account exists on every install/update before starting the unprivileged WebUI.
+SERVICE_USER="gpu-tuner"
+if [[ -z "$ROOT" ]]; then
+    if ! grep -q "^${SERVICE_USER}:" /etc/group 2>/dev/null; then
+        groupadd -r "$SERVICE_USER" 2>/dev/null || groupadd "$SERVICE_USER"
+    fi
+    if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+        useradd -r -g "$SERVICE_USER" -M -d /run/gpu-tuner/ui -s /bin/false "$SERVICE_USER" 2>/dev/null \
+            || useradd -g "$SERVICE_USER" -M -d /run/gpu-tuner/ui -s /bin/false "$SERVICE_USER"
+    fi
+    if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
+        echo "gpu-tuner: could not create service account $SERVICE_USER" >&2
+        exit 1
+    fi
+fi
+
 rm -rf "$LIB"
 mkdir -p "$LIB" "$EMHTTP" "$DATA" "$(dirname "$RC")" "$(dirname "$RESET_HELPER")"
 
@@ -101,8 +118,9 @@ if [[ ! -f "$SHUTDOWN" ]]; then
     printf '#!/bin/bash\n' > "$SHUTDOWN"
     chmod 0755 "$SHUTDOWN"
 fi
-if ! grep -q 'rc.gpu-tuner stop' "$SHUTDOWN"; then
-    printf '\n# gpu-tuner plugin\n%s/etc/rc.d/rc.gpu-tuner stop >/dev/null 2>&1 || true\n' "$ROOT" >> "$SHUTDOWN"
+SHUTDOWN_LINE="${ROOT}/etc/rc.d/rc.gpu-tuner stop >/dev/null 2>&1 || true"
+if ! grep -Fqx "$SHUTDOWN_LINE" "$SHUTDOWN" 2>/dev/null; then
+    printf '\n# gpu-tuner plugin\n%s\n' "$SHUTDOWN_LINE" >> "$SHUTDOWN"
 fi
 
 if [[ -z "$ROOT" && -x "$RC" ]]; then

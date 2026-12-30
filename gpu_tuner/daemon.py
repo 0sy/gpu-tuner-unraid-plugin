@@ -25,6 +25,7 @@ import socket
 import stat
 import struct
 import sys
+import tempfile
 import time
 
 from . import __version__, safety
@@ -100,14 +101,19 @@ def save_config(path, cfg):
     is falsy, so callers that never had a config file (dry-run tries, tests) can skip it."""
     if not path:
         return
-    tmp = path + ".tmp"
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=1)
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, 0o644)   # world-readable by design (no secrets); don't rely on ambient umask
-    os.replace(tmp, path)
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".config-", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)   # world-readable by design (no secrets); don't rely on ambient umask
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 class Daemon:
@@ -214,14 +220,19 @@ class Daemon:
 
     def save_state(self):
         doc = {"version": 1, "gpus": self.settings}
-        tmp = self.state_path + ".tmp"
-        os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
-        with open(tmp, "w") as f:
-            json.dump(doc, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)   # matches install.sh's seed; don't rely on ambient umask
-        os.replace(tmp, self.state_path)
+        directory = os.path.dirname(self.state_path) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".state-", dir=directory)
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(doc, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)   # matches install.sh's seed; don't rely on ambient umask
+            os.replace(tmp, self.state_path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
     # ── applying settings to hardware ──────────────────────────────────────────────────────
     def _apply_power(self, g, watts):

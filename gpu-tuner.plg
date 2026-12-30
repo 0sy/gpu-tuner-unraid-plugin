@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
-<!ENTITY version "1.3.1-unraid.1-beta.10">
+<!ENTITY version "1.3.1-unraid.1-beta.11">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -19,6 +19,17 @@
 
 <CHANGES>
 <![CDATA[
+### 1.3.1-unraid.1-beta.11
+
+- Run the WebUI as a dedicated `gpu-tuner` service account instead of sharing `nobody`, and fail closed if the account is missing.
+- Pass only a minimal sanitized environment to daemon/WebUI children, run the WebUI isolated (`-I`), and disable the desktop token/nonce in plugin mode.
+- Pin the plugin source archive to the tagged release URL and reject unsafe or malformed archive members before extraction.
+- Harden settings updates against `#defaults`/`#defaultfile`/`#file`/`#command` overrides and validate previous `PUBLIC_URL` on fallback.
+- Harden data paths against symlinks, use atomic unique temp files for daemon state/config, and remove runtime credentials on uninstall.
+- Verify the service PID/command before signaling, clean up child processes on forced stop, cap/rotate the log, and bound PHP log-tail reads.
+- Add per-client login throttling, reset success buckets, fail closed to localhost when LAN detection fails, bound HTTP connections/request time, and reject malformed request targets safely.
+- Bound token file reads and avoid following symlinks/header injection, add stricter HTTP security headers/HSTS, check `hosts.json` is a regular file, and require root for `gpu-tuner-reset-password`.
+
 ### 1.3.1-unraid.1-beta.10
 
 - Move the Open WebUI link to the top of the settings page, style it with GPU Tuner's graph blue, and increase its font size.
@@ -51,7 +62,7 @@
 </CHANGES>
 
 <FILE Name="/boot/config/plugins/gpu-tuner/source-&version;.tar.gz">
-<URL>https://github.com/&github;/archive/refs/heads/main.tar.gz</URL>
+<URL>https://github.com/&github;/archive/refs/tags/&version;.tar.gz</URL>
 </FILE>
 
 <FILE Run="/bin/bash">
@@ -59,18 +70,54 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.3.1-unraid.1-beta.10"
+VERSION="1.3.1-unraid.1-beta.11"
 ARCHIVE="/boot/config/plugins/gpu-tuner/source-${VERSION}.tar.gz"
 
-if [[ ! -f "$ARCHIVE" ]]; then
-    echo "gpu-tuner: missing source archive $ARCHIVE" >&2
+if [[ ! -f "$ARCHIVE" || -L "$ARCHIVE" || ! -s "$ARCHIVE" ]]; then
+    echo "gpu-tuner: missing or unsafe source archive $ARCHIVE" >&2
+    exit 1
+fi
+ARCHIVE_SIZE="$(stat -c%s "$ARCHIVE" 2>/dev/null || echo 0)"
+if [[ ! "$ARCHIVE_SIZE" =~ ^[0-9]+$ ]] || (( ARCHIVE_SIZE == 0 || ARCHIVE_SIZE > 67108864 )); then
+    echo "gpu-tuner: source archive has an invalid size: $ARCHIVE" >&2
+    exit 1
+fi
+if ! /usr/bin/python3 - "$ARCHIVE" <<'PY'
+import sys
+import tarfile
+
+path = sys.argv[1]
+try:
+    with tarfile.open(path, "r:gz") as archive:
+        members = archive.getmembers()
+        if not members or len(members) > 20000:
+            raise ValueError("invalid member count")
+        total = 0
+        for member in members:
+            name = member.name.rstrip("/")
+            parts = name.split("/")
+            if (
+                not name
+                or name.startswith("/")
+                or any(part in ("", ".", "..") for part in parts)
+                or not (member.isfile() or member.isdir())
+            ):
+                raise ValueError("unsafe archive member: " + member.name)
+            total += max(0, member.size)
+            if total > 67108864:
+                raise ValueError("archive expands too large")
+except Exception as exc:
+    print(f"gpu-tuner: refusing source archive: {exc}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
     exit 1
 fi
 
 STAGE="$(mktemp -d /tmp/gpu-tuner-install.XXXXXX)"
 trap 'rm -rf "$STAGE"' EXIT
 
-tar -xzf "$ARCHIVE" -C "$STAGE"
+tar -xzf "$ARCHIVE" --no-same-owner --no-same-permissions -C "$STAGE"
 TOP="$(find "$STAGE" -mindepth 1 -maxdepth 1 -type d -print -quit)"
 if [[ -z "$TOP" || ! -f "$TOP/plugin/scripts/install.sh" ]]; then
     echo "gpu-tuner: source archive does not contain plugin/scripts/install.sh" >&2
@@ -93,14 +140,31 @@ fi
 if [[ -x /etc/rc.d/rc.gpu-tuner ]]; then
     /etc/rc.d/rc.gpu-tuner stop >/dev/null 2>&1 || true
 fi
-rm -rf /usr/local/lib/gpu-tuner /usr/local/emhttp/plugins/gpu-tuner
-rm -f /etc/rc.d/rc.gpu-tuner /usr/local/sbin/gpu-tuner-reset-password
-if [[ -f /etc/rc.d/rc.local_shutdown ]]; then
-    sed -i '/^# gpu-tuner plugin$/,+1d' /etc/rc.d/rc.local_shutdown 2>/dev/null || true
+rm -rf /usr/local/lib/gpu-tuner /usr/local/emhttp/plugins/gpu-tuner /run/gpu-tuner
+rm -f /etc/rc.d/rc.gpu-tuner /usr/local/sbin/gpu-tuner-reset-password /var/run/gpu-tuner.pid
+SHUTDOWN=/etc/rc.d/rc.local_shutdown
+if [[ -f "$SHUTDOWN" ]]; then
+    tmp="$(mktemp "${SHUTDOWN}.XXXXXX" 2>/dev/null || true)"
+    if [[ -n "$tmp" ]]; then
+        if awk -v cmd='/etc/rc.d/rc.gpu-tuner stop >/dev/null 2>&1 || true' '
+            $0 == "# gpu-tuner plugin" { pending = $0; next }
+            pending != "" {
+                if ($0 == cmd) { pending = ""; next }
+                print pending; pending = "";
+            }
+            { print }
+            END { if (pending != "") print pending }
+        ' "$SHUTDOWN" > "$tmp"; then
+            mv -f "$tmp" "$SHUTDOWN"
+        else
+            rm -f "$tmp"
+        fi
+    fi
 fi
 find /boot/config/plugins/gpu-tuner -maxdepth 1 -type f -name 'source-*.tar.gz' -delete 2>/dev/null || true
 echo "GPU Tuner plugin files removed."
 echo "Persistent settings and saved GPU state remain in /boot/config/plugins/gpu-tuner."
+echo "Retained files include the WebUI password hash, remembered session digests, hosts.json and ssh/ private keys."
 ]]></INLINE>
 </FILE>
 

@@ -187,24 +187,49 @@ if (!function_exists('gpu_tuner_exec_webui_link')) {
 }
 
 if (!function_exists('gpu_tuner_exec_log_tail')) {
-    function gpu_tuner_exec_log_tail($path, $max_lines = 200)
+    function gpu_tuner_exec_log_tail($path, $max_lines = 200, $max_bytes = 262144)
     {
-        $raw = @file_get_contents($path);
-        if (!is_string($raw) || $raw === '') {
+        $size = @filesize($path);
+        if (!is_int($size) || $size <= 0) {
             return '';
         }
-        $lines = preg_split('/\r?\n/', rtrim($raw, "\r\n"));
-        if (!is_array($lines)) {
+        $handle = @fopen($path, 'rb');
+        if (!is_resource($handle)) {
             return '';
         }
-        if (count($lines) > $max_lines) {
-            $lines = array_slice($lines, -$max_lines);
+        try {
+            $read = min($size, $max_bytes);
+            if ($read <= 0 || fseek($handle, -$read, SEEK_END) !== 0) {
+                return '';
+            }
+            $raw = stream_get_contents($handle, $read);
+            if (!is_string($raw) || $raw === '') {
+                return '';
+            }
+            if ($read < $size) {
+                $first_newline = strpos($raw, "\n");
+                if ($first_newline !== false) {
+                    $raw = substr($raw, $first_newline + 1);
+                } else {
+                    return '';
+                }
+            }
+            $lines = preg_split('/\r?\n/', rtrim($raw, "\r\n"));
+            if (!is_array($lines)) {
+                return '';
+            }
+            if (count($lines) > $max_lines) {
+                $lines = array_slice($lines, -$max_lines);
+            }
+            return implode("\n", $lines) . "\n";
+        } finally {
+            fclose($handle);
         }
-        return implode("\n", $lines) . "\n";
     }
 }
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Allow: POST');
     gpu_tuner_exec_json(405, ['ok' => false, 'error' => 'POST required']);
 }
 

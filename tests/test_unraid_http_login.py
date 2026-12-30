@@ -211,6 +211,24 @@ class LoginPageRoutingTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def post_login(self):
+        body = json.dumps({"password": PASSWORD}).encode()
+        headers = {
+            "Host": HOST,
+            "Content-Type": "application/json",
+            "Origin": ORIGIN,
+        }
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.server.server_port, timeout=5
+        )
+        try:
+            conn.request("POST", "/api/login", body=body, headers=headers)
+            response = conn.getresponse()
+            data = response.read()
+            return response.status, dict(response.getheaders()), data
+        finally:
+            conn.close()
+
     def test_login_assets_are_public(self):
         for path in ("/login", "/login.js", "/theme.js", "/style.css"):
             with self.subTest(path=path):
@@ -240,6 +258,35 @@ class LoginPageRoutingTests(unittest.TestCase):
     def test_unexpected_host_cannot_fetch_login_page(self):
         status, _, _ = self.get("/login", host="evil.example")
         self.assertEqual(status, 421)
+
+    def test_malformed_request_target_is_rejected(self):
+        status, _, _ = self.get("http://[")
+        self.assertEqual(status, 400)
+
+    def test_security_headers_are_present(self):
+        status, headers, _ = self.get("/login")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+        self.assertIn("frame-ancestors 'none'", headers.get("Content-Security-Policy", ""))
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("camera=()", headers.get("Permissions-Policy", ""))
+
+    def test_desktop_auth_can_be_disabled_for_plugin_mode(self):
+        self.server.RequestHandlerClass = make_handler(None, "", 8765)
+        try:
+            self.assertEqual(self.get("/app.js")[0], 401)
+            self.assertEqual(
+                self.get("/app.js", "gpu_tuner=test-session-token")[0], 401
+            )
+            status, headers, body = self.post_login()
+            self.assertEqual(status, 200, body)
+            cookie = headers["Set-Cookie"].split(";", 1)[0]
+            self.assertEqual(self.get("/app.js", cookie)[0], 200)
+            self.assertEqual(self.get("/?nonce=" + "A" * 43)[0], 403)
+        finally:
+            self.server.RequestHandlerClass = make_handler(
+                None, "test-session-token", 8765
+            )
 
     def test_desktop_mode_does_not_expose_login_page(self):
         with patch("gpu_tuner.server.os.path.isfile", return_value=False):
