@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
-<!ENTITY version "1.3.1-unraid.1-beta.4">
+<!ENTITY version "1.3.1-unraid.1-beta.5">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -19,6 +19,12 @@
 
 <CHANGES>
 <![CDATA[
+### 1.3.1-unraid.1-beta.5
+
+- Fall back to PBKDF2-HMAC-SHA256 when Python's hashlib has no scrypt (Unraid).
+- Fix CSRF validation after Unraid's preload consumes the primary token field.
+- Download the source archive using the nested URL element Unraid expects.
+
 ### 1.3.1-unraid.1-beta.4
 
 - Convert GPU Tuner from a Docker container into a native Unraid plugin.
@@ -40,7 +46,7 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="1.3.1-unraid.1-beta.4"
+VERSION="1.3.1-unraid.1-beta.5"
 ARCHIVE="/boot/config/plugins/gpu-tuner/source-${VERSION}.tar.gz"
 
 if [[ ! -f "$ARCHIVE" ]]; then

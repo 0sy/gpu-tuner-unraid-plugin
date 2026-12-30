@@ -138,7 +138,9 @@ WebUI password invalidates existing browser sessions; the separate desktop token
 From **Settings → GPU Tuner**, enter the new password in both password fields and select
 **Set password**. The password is sent only in that same-origin request body and is passed to
 the plugin helper on stdin — never in command-line arguments, environment variables or logs.
-The helper stores only a salted scrypt hash. No service restart is needed. On success, existing
+The helper stores only a salted password hash: scrypt when Python's `hashlib` supports it,
+otherwise PBKDF2-HMAC-SHA256 (Unraid's Python build may lack `hashlib.scrypt`). No service
+restart is needed. On success, existing
 browser sessions must sign in again with the new password.
 
 From Unraid **Terminal**, the password can also be reset interactively:
