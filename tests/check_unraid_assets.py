@@ -278,6 +278,32 @@ def check_page_and_scripts():
     require("gpu-tuner-entrypoint" not in server_py, "Server must not reference container entrypoint")
 
 
+def check_ca_xml(data, filename):
+    root = ET.fromstring(data)
+    if root.tag == "CommunityApplications":
+        require((root.findtext("Profile") or "").strip(), f"{filename}: missing Profile")
+        require(
+            root.findtext("Icon") == "https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/icon.png",
+            f"{filename}: Icon must point to the public plugin icon",
+        )
+        return
+    require(root.tag == "Plugin", f"{filename}: expected Plugin root")
+    for tag in ("Name", "PluginURL", "Support", "Project", "Overview", "Category", "Icon", "License"):
+        require((root.findtext(tag) or "").strip(), f"{filename}: missing {tag}")
+    require(
+        root.findtext("PluginURL") == PLG_URL,
+        f"{filename}: PluginURL must match the plugin manifest URL",
+    )
+    require(
+        root.findtext("Support").startswith("https://github.com/0sy/gpu-tuner-unraid-plugin"),
+        f"{filename}: Support must point to the plugin repository",
+    )
+    require(
+        root.findtext("Icon") == "https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/icon.png",
+        f"{filename}: Icon must point to the public plugin icon",
+    )
+
+
 def fetch(url):
     request = urllib.request.Request(url, headers={"User-Agent": "gpu-tuner-release-check"})
     with urllib.request.urlopen(request, timeout=20) as response:
@@ -294,7 +320,9 @@ def main():
     check_png(icon)
     version = check_plg((ROOT / "gpu-tuner.plg").read_bytes())
     check_page_and_scripts()
-    print(f"PASS: valid native plugin {version}, page, login command and PNG icon")
+    check_ca_xml((ROOT / "ca_profile.xml").read_bytes(), "ca_profile.xml")
+    check_ca_xml((ROOT / "plugins/gpu-tuner-plugin.xml").read_bytes(), "plugins/gpu-tuner-plugin.xml")
+    print(f"PASS: valid native plugin {version}, page, login command, CA metadata and PNG icon")
     if args.public:
         public, content_type = fetch(ICON_URL)
         require(content_type == "image/png", "Public icon must be served as image/png")
@@ -303,7 +331,9 @@ def main():
         plg, _ = fetch(PLG_URL)
         public_version = check_plg(plg)
         require(public_version == version, "Public .plg version differs from the release checkout")
-        print("PASS: anonymous public icon and .plg downloads match the release checkout")
+        for filename in ("ca_profile.xml", "plugins/gpu-tuner-plugin.xml"):
+            check_ca_xml(fetch(BASE + filename)[0], filename)
+        print("PASS: anonymous public icon, .plg and CA metadata match the release checkout")
 
 
 if __name__ == "__main__":

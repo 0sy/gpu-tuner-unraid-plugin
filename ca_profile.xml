@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>GPU Tuner Plugin for Unraid, maintained by 0sy. Native Unraid plugin packaging with a password-authenticated WebUI and safe NVIDIA GPU control for willboyden/gpu-tuner. Report plugin issues at https://github.com/0sy/gpu-tuner-unraid-plugin/issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/icon.png</Icon>
+  <WebPage>https://github.com/0sy/gpu-tuner-unraid-plugin</WebPage>
+</CommunityApplications>
