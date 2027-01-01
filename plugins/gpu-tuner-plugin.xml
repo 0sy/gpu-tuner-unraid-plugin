@@ -2,6 +2,7 @@
 <Plugin>
   <Name>GPU Tuner Plugin</Name>
   <PluginURL>https://raw.githubusercontent.com/0sy/gpu-tuner-unraid-plugin/main/gpu-tuner.plg</PluginURL>
+  <PluginAuthor>0sy</PluginAuthor>
   <Support>https://github.com/0sy/gpu-tuner-unraid-plugin/issues</Support>
   <Project>https://github.com/0sy/gpu-tuner-unraid-plugin</Project>
   <Overview>Native Unraid plugin for NVIDIA GPU monitoring, power limits, fan curves/modes and core clock caps with a combined GPU power budget. Includes a password-protected WebUI, Unraid Settings page, persistent flash storage, automatic startup and safe fan restoration. Requires the NVIDIA Driver plugin and a compatible NVIDIA GPU. Do not install while the GPU Tuner Docker container exists; both control the same GPUs and default to port 8765.</Overview>
