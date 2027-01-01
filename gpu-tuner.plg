@@ -3,6 +3,7 @@
 <!ENTITY name "gpu-tuner">
 <!ENTITY author "0sy">
 <!ENTITY version "1.4.0-unraid.1-beta.1">
+<!ENTITY sha256 "007354ca05a7bb9f68c9f40efcd8e4c3d263e1262f54f31276e5ce9c14d3d087">
 <!ENTITY github "0sy/gpu-tuner-unraid-plugin">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/&github;/main/gpu-tuner.plg">
 ]>
@@ -69,6 +70,7 @@
 
 <FILE Name="/boot/config/plugins/gpu-tuner/source-&version;.tar.gz">
 <URL>https://github.com/&github;/archive/refs/tags/&version;.tar.gz</URL>
+<SHA256>&sha256;</SHA256>
 </FILE>
 
 <FILE Run="/bin/bash">
